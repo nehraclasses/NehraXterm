@@ -859,12 +859,24 @@ function App() {
     { name: "2048-cli", desc: "2048 game for terminal", ver: "0.9.1", installed: false },
   ]);
 
-  // Settings Modal State
+  // Settings Modal State (All 7 Tabs)
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("Terminal");
+  const [homeDir, setHomeDir] = useState("_AppDataDir_\\NehraXterm\\home");
+  const [defaultEditor, setDefaultEditor] = useState("NehraTextEditor");
+  const [autoBackup, setAutoBackup] = useState(true);
   const [defaultFontSize, setDefaultFontSize] = useState(14);
   const [termFontFamily, setTermFontFamily] = useState("Consolas, 'Courier New', monospace");
   const [termColorPreset, setTermColorPreset] = useState("Pure Black (Default)");
   const [syntaxHighlight, setSyntaxHighlight] = useState("standard");
+  const [rightClickPaste, setRightClickPaste] = useState(true);
+  const [x11Forwarding, setX11Forwarding] = useState(true);
+  const [x11DisplayOffset, setX11DisplayOffset] = useState(0);
+  const [sshKeepalive, setSshKeepalive] = useState(true);
+  const [sshCompression, setSshCompression] = useState(false);
+  const [sshDefaultUser, setSshDefaultUser] = useState("root");
+  const [sshDefaultPort, setSshDefaultPort] = useState("22");
+  const [allowMultiInstances, setAllowMultiInstances] = useState(false);
+  const [keepOpenOnLastClose, setKeepOpenOnLastClose] = useState(false);
   const [autoSwitchSftp] = useState(true);
   const [sidebarPos, setSidebarPos] = useState<"left" | "right">("left");
   const [showTabNumbers, setShowTabNumbers] = useState(true);
@@ -1188,12 +1200,12 @@ function App() {
     const raw = quickConnect.trim();
     if (!raw) return;
     const parts = raw.split("@");
-    const targetUser = parts.length === 2 ? parts[0] : "root";
+    const targetUser = parts.length === 2 ? parts[0] : sshDefaultUser || "root";
     const targetHost = parts.length === 2 ? parts[1] : parts[0];
     setSelectedProto("SSH");
     setUsername(targetUser);
     setHost(targetHost);
-    setPort("22");
+    setPort(sshDefaultPort || "22");
     setActiveModal("session");
     setQuickConnect("");
   };
@@ -1546,7 +1558,7 @@ function App() {
                             if (item.protocol === "SSH") {
                               setSelectedProto("SSH");
                               setHost(item.host);
-                              setPort("22");
+                              setPort(sshDefaultPort || "22");
                               setUsername(item.user);
                               setActiveModal("session");
                             } else {
@@ -1579,8 +1591,8 @@ function App() {
                         if ((h.protocol === "SSH" || h.protocol === "SFTP") && !h.password && !h.keyFileName) {
                           setSelectedProto(h.protocol);
                           setHost(h.host || "");
-                          setPort(h.port || "22");
-                          setUsername(h.username || "root");
+                          setPort(h.port || sshDefaultPort || "22");
+                          setUsername(h.username || sshDefaultUser || "root");
                           setActiveModal("session");
                         } else {
                           addSessionTab({
@@ -2341,6 +2353,39 @@ function App() {
               ))}
             </div>
             <div className="modal-body settings-body-lg">
+              {settingsTab === "General" && (
+                <div className="cfg-stack">
+                  <fieldset className="cfg-fieldset">
+                    <legend>Paths &amp; Defaults</legend>
+                    <label className="cfg-inline-field">
+                      <span>Persistent home directory:</span>
+                      <input
+                        type="text"
+                        value={homeDir}
+                        onChange={(e) => setHomeDir(e.target.value)}
+                        style={{ width: 280 }}
+                      />
+                    </label>
+                    <label className="cfg-inline-field">
+                      <span>Default text editor:</span>
+                      <select value={defaultEditor} onChange={(e) => setDefaultEditor(e.target.value)}>
+                        <option value="NehraTextEditor">NehraTextEditor (Built-in)</option>
+                        <option value="notepad">Notepad</option>
+                        <option value="code">VS Code</option>
+                      </select>
+                    </label>
+                    <label className="sftp-checkbox">
+                      <input
+                        type="checkbox"
+                        checked={autoBackup}
+                        onChange={(e) => setAutoBackup(e.target.checked)}
+                      />
+                      <span>Automatically backup configuration on exit</span>
+                    </label>
+                  </fieldset>
+                </div>
+              )}
+
               {settingsTab === "Terminal" && (
                 <div className="cfg-stack">
                   <fieldset className="cfg-fieldset">
@@ -2356,7 +2401,14 @@ function App() {
                       </label>
                       <label className="cfg-inline-field">
                         <span>Font size:</span>
-                        <input type="number" min={8} max={36} value={defaultFontSize} onChange={(e) => setDefaultFontSize(Number(e.target.value))} style={{ width: 70 }} />
+                        <input
+                          type="number"
+                          min={8}
+                          max={36}
+                          value={defaultFontSize}
+                          onChange={(e) => setDefaultFontSize(Number(e.target.value))}
+                          style={{ width: 70 }}
+                        />
                       </label>
                     </div>
                     <div className="cfg-grid-2">
@@ -2376,11 +2428,195 @@ function App() {
                         </select>
                       </label>
                     </div>
+                    <label className="sftp-checkbox">
+                      <input
+                        type="checkbox"
+                        checked={rightClickPaste}
+                        onChange={(e) => setRightClickPaste(e.target.checked)}
+                      />
+                      <span>Paste using right-click in terminal</span>
+                    </label>
                   </fieldset>
                 </div>
               )}
-              {settingsTab !== "Terminal" && (
-                <p className="hint">Settings for <strong>{settingsTab}</strong> are active with defaults.</p>
+
+              {settingsTab === "X11" && (
+                <div className="cfg-stack">
+                  <fieldset className="cfg-fieldset">
+                    <legend>X11 Server Settings</legend>
+                    <label className="sftp-checkbox">
+                      <input
+                        type="checkbox"
+                        checked={x11Forwarding}
+                        onChange={(e) => setX11Forwarding(e.target.checked)}
+                      />
+                      <span>Enable X11 forwarding for SSH sessions</span>
+                    </label>
+                    <label className="cfg-inline-field">
+                      <span>Display offset:</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={20}
+                        value={x11DisplayOffset}
+                        onChange={(e) => setX11DisplayOffset(Number(e.target.value))}
+                        style={{ width: 70 }}
+                      />
+                    </label>
+                  </fieldset>
+                </div>
+              )}
+
+              {settingsTab === "SSH" && (
+                <div className="cfg-stack">
+                  <fieldset className="cfg-fieldset">
+                    <legend>SSH Connection Defaults</legend>
+                    <div className="cfg-grid-2">
+                      <label className="cfg-inline-field">
+                        <span>Default username:</span>
+                        <input
+                          type="text"
+                          value={sshDefaultUser}
+                          onChange={(e) => setSshDefaultUser(e.target.value)}
+                        />
+                      </label>
+                      <label className="cfg-inline-field">
+                        <span>Default port:</span>
+                        <input
+                          type="text"
+                          value={sshDefaultPort}
+                          onChange={(e) => setSshDefaultPort(e.target.value)}
+                          style={{ width: 70 }}
+                        />
+                      </label>
+                    </div>
+                    <label className="sftp-checkbox">
+                      <input
+                        type="checkbox"
+                        checked={sshKeepalive}
+                        onChange={(e) => setSshKeepalive(e.target.checked)}
+                      />
+                      <span>Send SSH keepalive packets to prevent timeout</span>
+                    </label>
+                    <label className="sftp-checkbox">
+                      <input
+                        type="checkbox"
+                        checked={sshCompression}
+                        onChange={(e) => setSshCompression(e.target.checked)}
+                      />
+                      <span>Enable SSH compression</span>
+                    </label>
+                    <label className="sftp-checkbox">
+                      <input
+                        type="checkbox"
+                        checked={showMonitor}
+                        onChange={(e) => setShowMonitor(e.target.checked)}
+                      />
+                      <span>Enable remote resource monitoring in footer</span>
+                    </label>
+                  </fieldset>
+                </div>
+              )}
+
+              {settingsTab === "Display" && (
+                <div className="cfg-stack">
+                  <fieldset className="cfg-fieldset">
+                    <legend>Interface &amp; Layout</legend>
+                    <div className="cfg-grid-2">
+                      <label className="cfg-inline-field">
+                        <span>App theme:</span>
+                        <select value={theme} onChange={(e) => setTheme(e.target.value as ThemeMode)}>
+                          <option value="dark">Dark Mode</option>
+                          <option value="light">Light Mode</option>
+                        </select>
+                      </label>
+                      <label className="cfg-inline-field">
+                        <span>Sidebar position:</span>
+                        <select value={sidebarPos} onChange={(e) => setSidebarPos(e.target.value as "left" | "right")}>
+                          <option value="left">Left</option>
+                          <option value="right">Right</option>
+                        </select>
+                      </label>
+                    </div>
+                    <label className="sftp-checkbox">
+                      <input
+                        type="checkbox"
+                        checked={showTabNumbers}
+                        onChange={(e) => setShowTabNumbers(e.target.checked)}
+                      />
+                      <span>Show tab numbers (1., 2., 3.)</span>
+                    </label>
+                    <label className="sftp-checkbox">
+                      <input
+                        type="checkbox"
+                        checked={showCloseBtns}
+                        onChange={(e) => setShowCloseBtns(e.target.checked)}
+                      />
+                      <span>Show close button (×) on tabs</span>
+                    </label>
+                  </fieldset>
+                </div>
+              )}
+
+              {settingsTab === "Toolbar" && (
+                <div className="cfg-stack">
+                  <fieldset className="cfg-fieldset">
+                    <legend>Bars Visibility</legend>
+                    <label className="sftp-checkbox">
+                      <input
+                        type="checkbox"
+                        checked={showMenubar}
+                        onChange={(e) => setShowMenubar(e.target.checked)}
+                      />
+                      <span>Show top menu bar (Terminal, Sessions, View...)</span>
+                    </label>
+                    <label className="sftp-checkbox">
+                      <input
+                        type="checkbox"
+                        checked={showRibbon}
+                        onChange={(e) => setShowRibbon(e.target.checked)}
+                      />
+                      <span>Show icon buttons ribbon bar</span>
+                    </label>
+                    <label className="sftp-checkbox">
+                      <input
+                        type="checkbox"
+                        checked={sidebarOpen}
+                        onChange={(e) => setSidebarOpen(e.target.checked)}
+                      />
+                      <span>Show left/right sidebar panel</span>
+                    </label>
+                  </fieldset>
+                </div>
+              )}
+
+              {settingsTab === "Misc" && (
+                <div className="cfg-stack">
+                  <fieldset className="cfg-fieldset">
+                    <legend>Application Behavior</legend>
+                    <label className="sftp-checkbox">
+                      <input
+                        type="checkbox"
+                        checked={allowMultiInstances}
+                        onChange={(e) => setAllowMultiInstances(e.target.checked)}
+                      />
+                      <span>Allow multiple instances of NehraXterm</span>
+                    </label>
+                    <label className="sftp-checkbox">
+                      <input
+                        type="checkbox"
+                        checked={keepOpenOnLastClose}
+                        onChange={(e) => setKeepOpenOnLastClose(e.target.checked)}
+                      />
+                      <span>Keep window open when last tab is closed</span>
+                    </label>
+                    <div style={{ marginTop: 6 }}>
+                      <button className="btn-secondary" onClick={() => checkForUpdates(true)}>
+                        🌐 Check for updates now
+                      </button>
+                    </div>
+                  </fieldset>
+                </div>
               )}
             </div>
             <div className="modal-footer" style={{ justifyContent: "center" }}>
@@ -2404,7 +2640,7 @@ function App() {
                 </div>
                 <div>
                   <h2 className="about-title"><span className="brand-nehra">Nehra</span><span className="brand-xterm">Xterm</span></h2>
-                  <p className="hint">Personal Edition v0.1.0 — Built with Tauri + Rust + xterm.js</p>
+                  <p className="hint">Personal Edition v0.2.0 — Built with Tauri + Rust + xterm.js</p>
                 </div>
               </div>
               <p className="hint" style={{ marginTop: 10 }}>
