@@ -93,6 +93,57 @@ fn start_terminal(
         return Ok(());
     }
 
+    // Browser: Open URL in system default browser
+    if proto == "BROWSER" {
+        let url = if target_host.starts_with("http") {
+            target_host.clone()
+        } else {
+            format!("https://{}", target_host)
+        };
+        if cfg!(target_os = "windows") {
+            Command::new("cmd")
+                .args(["/C", "start", "", &url])
+                .spawn()
+                .map_err(|e| e.to_string())?;
+        } else {
+            Command::new("xdg-open")
+                .arg(&url)
+                .spawn()
+                .map_err(|e| e.to_string())?;
+        }
+        return Ok(());
+    }
+
+    // File: Open local folder / path
+    if proto == "FILE" {
+        let path = if target_host.is_empty() {
+            ".".to_string()
+        } else {
+            target_host.clone()
+        };
+        if cfg!(target_os = "windows") {
+            Command::new("explorer")
+                .arg(&path)
+                .spawn()
+                .map_err(|e| e.to_string())?;
+        } else {
+            Command::new("xdg-open")
+                .arg(&path)
+                .spawn()
+                .map_err(|e| e.to_string())?;
+        }
+        return Ok(());
+    }
+
+    // Xdmcp: Launch Xephyr/VcXsrv style query if installed
+    if proto == "XDMCP" {
+        Command::new("Xephyr")
+            .args(["-query", &target_host, ":1"])
+            .spawn()
+            .map_err(|e| format!("XDMCP requires Xephyr/VcXsrv installed: {}", e))?;
+        return Ok(());
+    }
+
     // Native SSH / SFTP using ssh2 (one connection for Terminal + SFTP + Monitor)
     if proto == "SSH" || proto == "SFTP" {
         let target_port = port.unwrap_or_else(|| "22".to_string());
@@ -185,7 +236,7 @@ fn start_terminal(
         return Ok(());
     }
 
-    // Local shell (PowerShell / Bash) or Telnet via portable-pty
+    // Local shell (PowerShell / Bash) and CLI protocols via portable-pty
     state.pty_sessions.lock().unwrap().remove(&session_id);
     let pty_system = native_pty_system();
     let pair = pty_system
@@ -197,18 +248,74 @@ fn start_terminal(
         })
         .map_err(|e| e.to_string())?;
 
-    let cmd = if proto == "TELNET" {
-        let mut c = CommandBuilder::new("telnet");
-        c.arg(target_host);
-        c.arg(port.unwrap_or_else(|| "23".to_string()));
-        c
-    } else {
-        let shell = if cfg!(target_os = "windows") {
-            "powershell.exe"
-        } else {
-            "bash"
-        };
-        CommandBuilder::new(shell)
+    let cmd = match proto.as_str() {
+        "TELNET" => {
+            let mut c = CommandBuilder::new("telnet");
+            c.arg(&target_host);
+            c.arg(port.unwrap_or_else(|| "23".to_string()));
+            c
+        }
+        "RSH" => {
+            let mut c = CommandBuilder::new("rsh");
+            c.arg(&target_host);
+            c.arg("-l");
+            c.arg(&target_user);
+            c
+        }
+        "FTP" => {
+            let mut c = CommandBuilder::new("ftp");
+            if !target_host.is_empty() {
+                c.arg(&target_host);
+            }
+            c
+        }
+        "MOSH" => {
+            let mut c = CommandBuilder::new("mosh");
+            c.arg(format!("{}@{}", target_user, target_host));
+            c
+        }
+        "SERIAL" => {
+            if cfg!(target_os = "windows") {
+                let mut c = CommandBuilder::new("plink");
+                c.args([
+                    "-serial",
+                    &target_host,
+                    "-sercfg",
+                    &port.unwrap_or_else(|| "9600".to_string()),
+                ]);
+                c
+            } else {
+                let mut c = CommandBuilder::new("screen");
+                c.arg(&target_host);
+                c.arg(port.unwrap_or_else(|| "9600".to_string()));
+                c
+            }
+        }
+        "AWS_S3" => {
+            let mut c = CommandBuilder::new("aws");
+            let bucket = if target_host.is_empty() {
+                "".to_string()
+            } else {
+                format!("s3://{}", target_host)
+            };
+            c.args(["s3", "ls", &bucket]);
+            c
+        }
+        "WSL" => {
+            if cfg!(target_os = "windows") {
+                CommandBuilder::new("wsl.exe")
+            } else {
+                CommandBuilder::new("bash")
+            }
+        }
+        _ => {
+            let shell = if cfg!(target_os = "windows") {
+                "powershell.exe"
+            } else {
+                "bash"
+            };
+            CommandBuilder::new(shell)
+        }
     };
 
     let child = pair.slave.spawn_command(cmd).map_err(|e| e.to_string())?;
@@ -410,6 +517,86 @@ async fn sftp_delete(
 }
 
 #[tauri::command]
+async fn sftp_upload_bytes(
+    state: State<'_, AppState>,
+    session_id: String,
+    remote_path: String,
+    data: Vec<u8>,
+) -> Result<(), String> {
+    let sess_arc = state
+        .ssh_sessions
+        .lock()
+        .unwrap()
+        .get(&session_id)
+        .map(|s| s.session.clone())
+        .ok_or_else(|| "SSH session not connected.".to_string())?;
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let sess = sess_arc.lock().unwrap();
+        sess.set_blocking(true);
+        let res = (|| {
+            let sftp = sess.sftp().map_err(|e| format!("SFTP open failed: {}", e))?;
+            let mut remote_file = sftp
+                .create(Path::new(&remote_path))
+                .map_err(|e| format!("Cannot create {}: {}", remote_path, e))?;
+            remote_file
+                .write_all(&data)
+                .map_err(|e| format!("Upload write failed: {}", e))?;
+            remote_file.flush().map_err(|e| e.to_string())
+        })();
+        sess.set_blocking(false);
+        res
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn sftp_download_to_local(
+    state: State<'_, AppState>,
+    session_id: String,
+    remote_path: String,
+    file_name: String,
+) -> Result<String, String> {
+    let sess_arc = state
+        .ssh_sessions
+        .lock()
+        .unwrap()
+        .get(&session_id)
+        .map(|s| s.session.clone())
+        .ok_or_else(|| "SSH session not connected.".to_string())?;
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let sess = sess_arc.lock().unwrap();
+        sess.set_blocking(true);
+        let res = (|| {
+            let sftp = sess.sftp().map_err(|e| format!("SFTP open failed: {}", e))?;
+            let mut remote_file = sftp
+                .open(Path::new(&remote_path))
+                .map_err(|e| format!("Cannot open {}: {}", remote_path, e))?;
+            let mut buf = Vec::new();
+            remote_file
+                .read_to_end(&mut buf)
+                .map_err(|e| format!("Download read failed: {}", e))?;
+
+            let home = std::env::var("USERPROFILE")
+                .or_else(|_| std::env::var("HOME"))
+                .map_err(|_| "Could not locate user home directory.".to_string())?;
+            let save_path = Path::new(&home).join("Downloads").join(&file_name);
+
+            std::fs::write(&save_path, &buf)
+                .map_err(|e| format!("Failed to save file locally: {}", e))?;
+
+            Ok(save_path.to_string_lossy().to_string())
+        })();
+        sess.set_blocking(false);
+        res
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn remote_monitor(
     state: State<'_, AppState>,
     session_id: String,
@@ -467,6 +654,8 @@ pub fn run() {
             sftp_list_dir,
             sftp_mkdir,
             sftp_delete,
+            sftp_upload_bytes,
+            sftp_download_to_local,
             remote_monitor
         ])
         .run(tauri::generate_context!())

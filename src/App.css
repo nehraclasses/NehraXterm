@@ -127,7 +127,7 @@ body,
   position: absolute;
   top: 100%;
   left: 0;
-  min-width: 190px;
+  min-width: 215px;
   background: var(--bg-surface);
   border: 1px solid var(--border);
   border-radius: 6px;
@@ -581,6 +581,15 @@ body,
 .proto-rdp { background: #3b4cca; }
 .proto-vnc { background: #00a896; }
 .proto-local { background: #6e7681; }
+.proto-ftp { background: #22c55e; }
+.proto-rsh { background: #a855f7; }
+.proto-xdmcp { background: #64748b; }
+.proto-serial { background: #f97316; }
+.proto-file { background: #eab308; }
+.proto-browser { background: #06b6d4; }
+.proto-mosh { background: #ec4899; }
+.proto-aws_s3 { background: #f59e0b; }
+.proto-wsl { background: #3b82f6; }
 
 /* Main Area */
 .main-area {
@@ -801,9 +810,9 @@ body,
   font-size: 14px;
 }
 
-.proto-grid {
+.proto-grid-5 {
   display: grid;
-  grid-template-columns: repeat(3, 1fr);
+  grid-template-columns: repeat(5, 1fr);
   gap: 8px;
   padding: 14px 16px;
   border-bottom: 1px solid var(--border);
@@ -813,17 +822,21 @@ body,
   background: var(--bg-main);
   border: 1px solid var(--border);
   border-radius: 8px;
-  padding: 10px;
+  padding: 8px;
   color: var(--text-main);
   cursor: pointer;
   display: flex;
   flex-direction: column;
-  gap: 4px;
+  gap: 3px;
   text-align: left;
 }
 
+.proto-card strong {
+  font-size: 12px;
+}
+
 .proto-card span {
-  font-size: 11px;
+  font-size: 10.5px;
   color: var(--text-muted);
 }
 
@@ -1331,3 +1344,51 @@ body,
   flex-direction: column;
   gap: 4px;
 }
+
+/* Games Hub (Snake & Tetris) */
+.games-hub {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.game-box {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.game-hud {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 13px;
+}
+
+.snake-grid,
+.tetris-grid {
+  display: grid;
+  gap: 1px;
+  background: var(--border);
+  border: 2px solid var(--nehra-green);
+  padding: 2px;
+}
+
+.snake-cell {
+  width: 16px;
+  height: 16px;
+  background: var(--bg-main);
+}
+.snake-cell.snake { background: var(--nehra-green); }
+.snake-cell.food { background: #e5534b; border-radius: 50%; }
+
+.tetris-cell {
+  width: 18px;
+  height: 18px;
+  background: var(--bg-main);
+}
+.tetris-cell.locked { background: #0284c7; }
+.tetris-cell.active { background: var(--nehra-green); }

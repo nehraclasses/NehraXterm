@@ -6,7 +6,23 @@ import { listen } from "@tauri-apps/api/event";
 import "@xterm/xterm/css/xterm.css";
 import "./App.css";
 
-type Protocol = "LOCAL" | "SSH" | "SFTP" | "TELNET" | "RDP" | "VNC";
+type Protocol =
+  | "SSH"
+  | "TELNET"
+  | "RSH"
+  | "XDMCP"
+  | "RDP"
+  | "VNC"
+  | "FTP"
+  | "SFTP"
+  | "SERIAL"
+  | "FILE"
+  | "LOCAL"
+  | "BROWSER"
+  | "MOSH"
+  | "AWS_S3"
+  | "WSL";
+
 type ThemeMode = "dark" | "light";
 type AuthMethod = "password" | "key";
 type SidebarTab = "sessions" | "tools" | "macros" | "sftp";
@@ -40,6 +56,7 @@ interface TermActions {
   increaseFont: () => void;
   decreaseFont: () => void;
   getOutput: () => string;
+  findText: (query: string) => boolean;
 }
 
 interface MacroItem {
@@ -55,14 +72,25 @@ interface SessionFolder {
   items: { id: string; label: string; protocol: Protocol; host: string; user: string }[];
 }
 
-const PROTOCOLS: { id: Protocol; label: string; defaultPort: string; desc: string }[] = [
-  { id: "SSH", label: "SSH", defaultPort: "22", desc: "Secure Shell remote terminal" },
-  { id: "SFTP", label: "SFTP", defaultPort: "22", desc: "Secure file transfer browser" },
-  { id: "TELNET", label: "Telnet", defaultPort: "23", desc: "Unencrypted remote CLI" },
-  { id: "RDP", label: "RDP", defaultPort: "3389", desc: "Windows Remote Desktop" },
-  { id: "VNC", label: "VNC", defaultPort: "5900", desc: "Virtual Network Computing" },
-  { id: "LOCAL", label: "Shell", defaultPort: "", desc: "Local PowerShell / Bash" },
+const PROTOCOLS: { id: Protocol; label: string; icon: string; defaultPort: string; desc: string }[] = [
+  { id: "SSH", label: "SSH", icon: "🔑", defaultPort: "22", desc: "Secure Shell" },
+  { id: "TELNET", label: "Telnet", icon: "🟣", defaultPort: "23", desc: "Telnet CLI" },
+  { id: "RSH", label: "Rsh", icon: "⚙️", defaultPort: "514", desc: "Remote Shell" },
+  { id: "XDMCP", label: "Xdmcp", icon: "✖️", defaultPort: "177", desc: "X Display Mgr" },
+  { id: "RDP", label: "RDP", icon: "🖥️", defaultPort: "3389", desc: "Remote Desktop" },
+  { id: "VNC", label: "VNC", icon: "🖵", defaultPort: "5900", desc: "VNC Viewer" },
+  { id: "FTP", label: "FTP", icon: "🟢", defaultPort: "21", desc: "File Transfer" },
+  { id: "SFTP", label: "SFTP", icon: "🟠", defaultPort: "22", desc: "Secure FTP" },
+  { id: "SERIAL", label: "Serial", icon: "🔌", defaultPort: "9600", desc: "COM / tty port" },
+  { id: "FILE", label: "File", icon: "📂", defaultPort: "", desc: "Local Folder" },
+  { id: "LOCAL", label: "Shell", icon: "⬛", defaultPort: "", desc: "Local Shell" },
+  { id: "BROWSER", label: "Browser", icon: "🌐", defaultPort: "443", desc: "Web URL" },
+  { id: "MOSH", label: "Mosh", icon: "📡", defaultPort: "60000", desc: "Mobile Shell" },
+  { id: "AWS_S3", label: "Aws S3", icon: "☁️", defaultPort: "443", desc: "S3 Bucket CLI" },
+  { id: "WSL", label: "WSL", icon: "🐧", defaultPort: "", desc: "Windows Linux" },
 ];
+
+const EXTERNAL_PROTOCOLS: Protocol[] = ["RDP", "VNC", "BROWSER", "FILE", "XDMCP"];
 
 const DEFAULT_FOLDERS: SessionFolder[] = [
   {
@@ -117,12 +145,7 @@ const TERM_COLOR_PRESETS: Record<
   string,
   { background: string; foreground: string; cursor: string; selectionBackground: string }
 > = {
-  "Nehra Dark": {
-    background: "#070b24",
-    foreground: "#eef2ff",
-    cursor: "#2db300",
-    selectionBackground: "#1b8a0055",
-  },
+  "Nehra Dark": DARK_TERM_THEME,
   "Matrix Green": {
     background: "#020b02",
     foreground: "#33ff33",
@@ -141,12 +164,7 @@ const TERM_COLOR_PRESETS: Record<
     cursor: "#e95420",
     selectionBackground: "#e9542055",
   },
-  "Classic Light": {
-    background: "#ffffff",
-    foreground: "#00084d",
-    cursor: "#1b8a00",
-    selectionBackground: "#1b8a0033",
-  },
+  "Classic Light": LIGHT_TERM_THEME,
 };
 
 const FONT_FAMILIES = [
@@ -158,6 +176,210 @@ const FONT_FAMILIES = [
 ];
 
 const TAB_COLORS = ["#1b8a00", "#0284c7", "#d97706", "#dc2626", "#7c3aed", "#db2777", ""];
+
+function SnakeGame() {
+  const SIZE = 18;
+  const [snake, setSnake] = useState<[number, number][]>([[9, 9], [8, 9]]);
+  const [dir, setDir] = useState<[number, number]>([1, 0]);
+  const [food, setFood] = useState<[number, number]>([13, 9]);
+  const [score, setScore] = useState(0);
+  const [over, setOver] = useState(false);
+
+  const reset = () => {
+    setSnake([[9, 9], [8, 9]]);
+    setDir([1, 0]);
+    setFood([Math.floor(Math.random() * SIZE), Math.floor(Math.random() * SIZE)]);
+    setScore(0);
+    setOver(false);
+  };
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "ArrowUp" && dir[1] !== 1) setDir([0, -1]);
+      if (e.key === "ArrowDown" && dir[1] !== -1) setDir([0, 1]);
+      if (e.key === "ArrowLeft" && dir[0] !== 1) setDir([-1, 0]);
+      if (e.key === "ArrowRight" && dir[0] !== -1) setDir([1, 0]);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [dir]);
+
+  useEffect(() => {
+    if (over) return;
+    const id = setInterval(() => {
+      setSnake((prev) => {
+        const head: [number, number] = [prev[0][0] + dir[0], prev[0][1] + dir[1]];
+        if (
+          head[0] < 0 || head[0] >= SIZE || head[1] < 0 || head[1] >= SIZE ||
+          prev.some(([x, y]) => x === head[0] && y === head[1])
+        ) {
+          setOver(true);
+          return prev;
+        }
+        const next = [head, ...prev];
+        if (head[0] === food[0] && head[1] === food[1]) {
+          setScore((s) => s + 10);
+          setFood([Math.floor(Math.random() * SIZE), Math.floor(Math.random() * SIZE)]);
+        } else {
+          next.pop();
+        }
+        return next;
+      });
+    }, 120);
+    return () => clearInterval(id);
+  }, [dir, food, over]);
+
+  return (
+    <div className="game-box">
+      <div className="game-hud">
+        <span>Score: <strong>{score}</strong></span>
+        {over && <span style={{ color: "#e5534b" }}>Game Over!</span>}
+        <button className="btn-primary" onClick={reset}>↻ Restart</button>
+      </div>
+      <div className="snake-grid" style={{ gridTemplateColumns: `repeat(${SIZE}, 16px)` }}>
+        {Array.from({ length: SIZE * SIZE }).map((_, idx) => {
+          const x = idx % SIZE;
+          const y = Math.floor(idx / SIZE);
+          const isSnake = snake.some(([sx, sy]) => sx === x && sy === y);
+          const isFood = food[0] === x && food[1] === y;
+          return (
+            <div
+              key={idx}
+              className={`snake-cell ${isSnake ? "snake" : isFood ? "food" : ""}`}
+            />
+          );
+        })}
+      </div>
+      <p className="hint">Use Arrow keys to move.</p>
+    </div>
+  );
+}
+
+function TetrisGame() {
+  const W = 10, H = 16;
+  const SHAPES = [
+    [[1, 1, 1, 1]],
+    [[1, 1], [1, 1]],
+    [[0, 1, 0], [1, 1, 1]],
+    [[1, 0, 0], [1, 1, 1]],
+    [[0, 0, 1], [1, 1, 1]],
+  ];
+  const makeBoard = () => Array.from({ length: H }, () => Array(W).fill(0));
+  const randShape = () => SHAPES[Math.floor(Math.random() * SHAPES.length)];
+
+  const [board, setBoard] = useState<number[][]>(makeBoard);
+  const [piece, setPiece] = useState<{ m: number[][]; x: number; y: number }>(() => ({
+    m: randShape(), x: 3, y: 0,
+  }));
+  const [score, setScore] = useState(0);
+  const [over, setOver] = useState(false);
+
+  const collides = (b: number[][], m: number[][], ox: number, oy: number) =>
+    m.some((row, r) =>
+      row.some((val, c) => val && (oy + r >= H || ox + c < 0 || ox + c >= W || b[oy + r]?.[ox + c]))
+    );
+
+  const rotate = (m: number[][]) => m[0].map((_, i) => m.map((r) => r[i]).reverse());
+
+  const stepDown = () => {
+    if (over) return;
+    if (!collides(board, piece.m, piece.x, piece.y + 1)) {
+      setPiece((p) => ({ ...p, y: p.y + 1 }));
+    } else {
+      const next = board.map((r) => [...r]);
+      piece.m.forEach((row, r) =>
+        row.forEach((val, c) => {
+          if (val && next[piece.y + r]) next[piece.y + r][piece.x + c] = 1;
+        })
+      );
+      const cleared = next.filter((r) => r.some((v) => v === 0));
+      const lines = H - cleared.length;
+      if (lines > 0) setScore((s) => s + lines * 100);
+      while (cleared.length < H) cleared.unshift(Array(W).fill(0));
+      const np = { m: randShape(), x: 3, y: 0 };
+      if (collides(cleared, np.m, np.x, np.y)) setOver(true);
+      setBoard(cleared);
+      setPiece(np);
+    }
+  };
+
+  useEffect(() => {
+    if (over) return;
+    const id = setInterval(stepDown, 450);
+    return () => clearInterval(id);
+  });
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (over) return;
+      if (e.key === "ArrowLeft" && !collides(board, piece.m, piece.x - 1, piece.y))
+        setPiece((p) => ({ ...p, x: p.x - 1 }));
+      if (e.key === "ArrowRight" && !collides(board, piece.m, piece.x + 1, piece.y))
+        setPiece((p) => ({ ...p, x: p.x + 1 }));
+      if (e.key === "ArrowDown") stepDown();
+      if (e.key === "ArrowUp") {
+        const rm = rotate(piece.m);
+        if (!collides(board, rm, piece.x, piece.y)) setPiece((p) => ({ ...p, m: rm }));
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [board, piece, over]);
+
+  const reset = () => {
+    setBoard(makeBoard());
+    setPiece({ m: randShape(), x: 3, y: 0 });
+    setScore(0);
+    setOver(false);
+  };
+
+  const display = board.map((r) => [...r]);
+  piece.m.forEach((row, r) =>
+    row.forEach((val, c) => {
+      if (val && display[piece.y + r]?.[piece.x + c] !== undefined)
+        display[piece.y + r][piece.x + c] = 2;
+    })
+  );
+
+  return (
+    <div className="game-box">
+      <div className="game-hud">
+        <span>Score: <strong>{score}</strong></span>
+        {over && <span style={{ color: "#e5534b" }}>Game Over!</span>}
+        <button className="btn-primary" onClick={reset}>↻ Restart</button>
+      </div>
+      <div className="tetris-grid" style={{ gridTemplateColumns: `repeat(${W}, 18px)` }}>
+        {display.flat().map((v, i) => (
+          <div key={i} className={`tetris-cell ${v === 1 ? "locked" : v === 2 ? "active" : ""}`} />
+        ))}
+      </div>
+      <p className="hint">Left/Right: Move • Up: Rotate • Down: Drop</p>
+    </div>
+  );
+}
+
+function GamesHub() {
+  const [game, setGame] = useState<"snake" | "tetris">("snake");
+  return (
+    <div className="games-hub">
+      <div className="auth-toggle" style={{ marginBottom: 12, width: "100%" }}>
+        <button
+          className={`auth-btn ${game === "snake" ? "active" : ""}`}
+          onClick={() => setGame("snake")}
+        >
+          🐍 Snake
+        </button>
+        <button
+          className={`auth-btn ${game === "tetris" ? "active" : ""}`}
+          onClick={() => setGame("tetris")}
+        >
+          🧱 Tetris
+        </button>
+      </div>
+      {game === "snake" ? <SnakeGame /> : <TetrisGame />}
+    </div>
+  );
+}
 
 function TerminalView({
   isActive,
@@ -250,6 +472,21 @@ function TerminalView({
           if (line !== undefined) lines.push(line);
         }
         return lines.join("\n").trimEnd();
+      },
+      findText: (query: string) => {
+        if (!query) return false;
+        const buf = term.buffer.active;
+        const q = query.toLowerCase();
+        for (let i = buf.length - 1; i >= 0; i--) {
+          const line = buf.getLine(i)?.translateToString(true) || "";
+          const col = line.toLowerCase().indexOf(q);
+          if (col !== -1) {
+            term.scrollToLine(i);
+            term.select(col, i, query.length);
+            return true;
+          }
+        }
+        return false;
       },
     });
 
@@ -384,8 +621,11 @@ function App() {
   const [tabs, setTabs] = useState<SessionTab[]>([]);
   const [activeTabId, setActiveTabId] = useState<string | null>(null);
   const [history, setHistory] = useState<SessionTab[]>([]);
+  const [lastSearch, setLastSearch] = useState("");
 
   const termActionsRef = useRef<Record<string, TermActions>>({});
+  const uploadInputRef = useRef<HTMLInputElement>(null);
+
   const [tabMenu, setTabMenu] = useState<{
     x: number;
     y: number;
@@ -538,6 +778,46 @@ function App() {
       setSftpFiles([]);
     } finally {
       setSftpLoading(false);
+    }
+  };
+
+  const handleSftpDownload = async () => {
+    if (!activeSshSession) return;
+    if (!selectedFile || selectedFile.endsWith("/")) {
+      alert("Please select a file (not a folder) to download.");
+      return;
+    }
+    const cleanName = selectedFile.replace(/\/$/, "");
+    const remotePath = `${sftpPath.replace(/\/$/, "")}/${cleanName}`;
+    try {
+      const savedPath = await invoke<string>("sftp_download_to_local", {
+        sessionId: activeSshSession.id,
+        remotePath,
+        fileName: cleanName,
+      });
+      alert(`Downloaded successfully to:\n${savedPath}`);
+    } catch (err) {
+      alert(`Download failed: ${err}`);
+    }
+  };
+
+  const handleSftpUploadFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !activeSshSession) return;
+    try {
+      const arrayBuf = await file.arrayBuffer();
+      const data = Array.from(new Uint8Array(arrayBuf));
+      const remotePath = `${sftpPath.replace(/\/$/, "")}/${file.name}`;
+      await invoke("sftp_upload_bytes", {
+        sessionId: activeSshSession.id,
+        remotePath,
+        data,
+      });
+      await loadSftpFiles(activeSshSession, sftpPath);
+    } catch (err) {
+      alert(`Upload failed: ${err}`);
+    } finally {
+      e.target.value = "";
     }
   };
 
@@ -734,6 +1014,8 @@ function App() {
     const title =
       selectedProto === "LOCAL"
         ? "Local Shell"
+        : selectedProto === "WSL"
+        ? "WSL"
         : `${selectedProto}: ${host || "session"}`;
 
     addSessionTab({
@@ -781,7 +1063,7 @@ function App() {
     e.preventDefault();
     if (!multiExecCmd.trim()) return;
     tabs.forEach((t) => {
-      if (t.protocol === "LOCAL" || t.protocol === "SSH" || t.protocol === "TELNET") {
+      if (!EXTERNAL_PROTOCOLS.includes(t.protocol)) {
         invoke("write_terminal", { sessionId: t.id, data: multiExecCmd + "\r" }).catch(() => {});
       }
     });
@@ -819,8 +1101,74 @@ function App() {
     {
       name: "Terminal",
       items: [
-        { label: "New Local Shell", action: () => addSessionTab({ title: "Local Shell", protocol: "LOCAL" }) },
-        { label: "Close All Tabs", action: () => { setTabs([]); setActiveTabId(null); } },
+        {
+          label: "➕ Open new tab",
+          action: () => addSessionTab({ title: "Local Shell", protocol: "LOCAL" }),
+        },
+        {
+          label: "⛔ Close current tab",
+          action: () => {
+            if (activeTabId) closeTab(activeTabId);
+          },
+        },
+        {
+          label: "📝 Set tab title",
+          action: () => {
+            if (activeTabId) handleTabAction("rename", activeTabId);
+          },
+        },
+        {
+          label: "✂️ Detach",
+          action: () => {
+            if (activeTabId) handleTabAction("detach", activeTabId);
+          },
+        },
+        {
+          label: "💾 Save terminal text",
+          action: () => {
+            if (activeTabId) handleTabAction("save-output", activeTabId);
+          },
+        },
+        {
+          label: "🖨️ Print terminal text",
+          action: () => {
+            if (activeTabId) handleTabAction("print-output", activeTabId);
+          },
+        },
+        {
+          label: "🔍 Find in terminal",
+          action: () => {
+            if (!activeTabId) return;
+            const q = prompt("Find in terminal:", lastSearch);
+            if (q && q.trim()) {
+              setLastSearch(q.trim());
+              const found = termActionsRef.current[activeTabId]?.findText(q.trim());
+              if (!found) alert(`"${q.trim()}" not found.`);
+            }
+          },
+        },
+        {
+          label: "🔎 Find next",
+          action: () => {
+            if (!activeTabId || !lastSearch) return;
+            const found = termActionsRef.current[activeTabId]?.findText(lastSearch);
+            if (!found) alert(`"${lastSearch}" not found.`);
+          },
+        },
+        {
+          label: "📄 Duplicate current tab",
+          action: () => {
+            if (activeTabId) handleTabAction("duplicate", activeTabId);
+          },
+        },
+        {
+          label: "⑂ Write commands on all terminals",
+          action: () => setMultiExec((v) => !v),
+        },
+        {
+          label: "⏻ Quit",
+          action: () => window.close(),
+        },
       ],
     },
     {
@@ -1188,20 +1536,21 @@ function App() {
                       >
                         📁
                       </button>
-                      <button
-                        title="Download selected"
-                        onClick={() =>
-                          alert(selectedFile ? `Download: ${selectedFile}` : "Select a file first")
-                        }
-                      >
+                      <button title="Download selected" onClick={handleSftpDownload}>
                         ⬇
                       </button>
                       <button
                         title="Upload file"
-                        onClick={() => alert("Use interactive SFTP tab for manual uploads.")}
+                        onClick={() => uploadInputRef.current?.click()}
                       >
                         ⬆
                       </button>
+                      <input
+                        ref={uploadInputRef}
+                        type="file"
+                        hidden
+                        onChange={handleSftpUploadFile}
+                      />
                       <button
                         title="Refresh"
                         onClick={() => loadSftpFiles(activeSshSession, sftpPath)}
@@ -1419,10 +1768,7 @@ function App() {
             )}
 
             {tabs.map((tab) =>
-              tab.protocol === "LOCAL" ||
-              tab.protocol === "SSH" ||
-              tab.protocol === "SFTP" ||
-              tab.protocol === "TELNET" ? (
+              !EXTERNAL_PROTOCOLS.includes(tab.protocol) ? (
                 <TerminalView
                   key={tab.id}
                   isActive={tab.id === activeTabId || (splitMode && tabs.length > 1)}
@@ -1442,7 +1788,7 @@ function App() {
                   style={{ display: tab.id === activeTabId ? "flex" : "none" }}
                 >
                   <h3>
-                    {tab.protocol} Session Launched ({tab.host || "No host"}:{tab.port})
+                    {tab.protocol} Session Launched ({tab.host || "local"}:{tab.port || "—"})
                   </h3>
                   <p>
                     Username: <strong>{tab.username || "default"}</strong>
@@ -1473,44 +1819,58 @@ function App() {
 
       {activeModal === "session" && (
         <div className="modal-backdrop">
-          <div className="modal">
+          <div className="modal settings-modal-lg">
             <div className="modal-header">
               <span>Session Settings — NehraXterm</span>
               <button className="tab-close" onClick={() => setActiveModal(null)}>
                 ×
               </button>
             </div>
-            <div className="proto-grid">
+            <div className="proto-grid-5">
               {PROTOCOLS.map((p) => (
                 <button
                   key={p.id}
                   className={`proto-card ${selectedProto === p.id ? "selected" : ""}`}
                   onClick={() => handleSelectProtocol(p.id)}
                 >
-                  <strong>{p.label}</strong>
+                  <strong>{p.icon} {p.label}</strong>
                   <span>{p.desc}</span>
                 </button>
               ))}
             </div>
             <div className="modal-body">
-              {selectedProto === "LOCAL" ? (
+              {selectedProto === "LOCAL" || selectedProto === "WSL" ? (
                 <p className="hint">
-                  Opens your native local shell (PowerShell on Windows, Bash on Linux).
+                  Opens your native <strong>{selectedProto === "WSL" ? "WSL Linux" : "PowerShell / Bash"}</strong> shell.
                 </p>
               ) : (
                 <>
                   <div className="form-grid">
                     <label>
-                      Remote Host / IP
+                      {selectedProto === "BROWSER"
+                        ? "URL"
+                        : selectedProto === "FILE"
+                        ? "Folder Path"
+                        : selectedProto === "SERIAL"
+                        ? "COM / tty Device"
+                        : selectedProto === "AWS_S3"
+                        ? "Bucket Name"
+                        : "Remote Host / IP"}
                       <input
                         type="text"
-                        placeholder="e.g. 192.168.1.10"
+                        placeholder={
+                          selectedProto === "BROWSER"
+                            ? "https://nehraclasses.in"
+                            : selectedProto === "SERIAL"
+                            ? "COM3 or /dev/ttyUSB0"
+                            : "e.g. 192.168.1.10"
+                        }
                         value={host}
                         onChange={(e) => setHost(e.target.value)}
                       />
                     </label>
                     <label>
-                      Port
+                      {selectedProto === "SERIAL" ? "Baud Rate" : "Port"}
                       <input type="text" value={port} onChange={(e) => setPort(e.target.value)} />
                     </label>
                     <label>
@@ -2315,8 +2675,9 @@ function App() {
               <div className="about-cols">
                 <div>
                   <p className="about-desc">
-                    NehraXterm combines a multi-protocol terminal (SSH, SFTP, Telnet, RDP, VNC, Local Shell),
-                    GUI SFTP browser, and live remote resource monitoring in one lightweight app.
+                    NehraXterm combines a multi-protocol terminal (SSH, SFTP, Telnet, Rsh, Xdmcp, RDP, VNC,
+                    FTP, Serial, File, Shell, Browser, Mosh, AWS S3, WSL), GUI SFTP browser, and live remote
+                    resource monitoring in one lightweight app.
                   </p>
                   <p className="hint" style={{ marginTop: 8 }}>
                     © 2026 Nehra Classes®. Developed by <strong>Vikas Nehra</strong>.
@@ -2340,7 +2701,7 @@ function App() {
                 <a href="mailto:nehraclasses@gmail.com">
                   ✉️ E-Mail
                 </a>
-                <button onClick={() => alert("v1.0: Native ssh2, GUI SFTP, Remote Monitor, Tab Context Menu, Full Settings & Documentation.")}>
+                <button onClick={() => alert("v1.0: Native ssh2, SFTP Upload/Download, 15 Protocols, Snake & Tetris, Full Settings & Documentation.")}>
                   📝 Changelog
                 </button>
                 <button onClick={() => alert("You are running the latest version (v1.0).")}>
@@ -2376,7 +2737,7 @@ function App() {
                 Click <strong>Session</strong> → select <strong>SSH</strong> → enter Host/IP, Port (22),
                 Username, and Password → click <strong>Connect SSH</strong>. One native <code>ssh2</code>{" "}
                 connection automatically powers your interactive terminal, the <strong>SSH browser (SFTP)</strong>{" "}
-                sidebar, and the live footer <strong>Resource Monitor</strong>.
+                sidebar (including real Upload &amp; Download), and the live footer <strong>Resource Monitor</strong>.
               </p>
 
               <h4>2. Copy, Paste &amp; Keyboard Shortcuts</h4>
@@ -2384,21 +2745,23 @@ function App() {
                 <li><strong>Left-Click Drag:</strong> Auto-copies highlighted text to clipboard.</li>
                 <li><strong>Right-Click (Terminal):</strong> Pastes clipboard text into the terminal.</li>
                 <li><strong>Right-Click (Session Tab):</strong> Rename, color, duplicate, pin, close, save/print output, zoom.</li>
+                <li><strong>Terminal Menu → Find in terminal:</strong> Search and highlight text in scrollback.</li>
                 <li><strong>Ctrl + Mouse Scroll / Ctrl + (+ / - / 0):</strong> Zoom font size (8px–36px).</li>
                 <li><strong>Enter / Ctrl + R (closed session):</strong> Safely restarts the session.</li>
               </ul>
 
               <h4>3. GUI SFTP Browser</h4>
               <p>
-                Use the top icons to go to parent folder (<code>..</code>), refresh, create folders,
-                delete files, or toggle hidden dotfiles (<code>.*</code>). Click the active{" "}
-                <strong>Sftp</strong> rail tab or the <code>×</code> button to hide/show the sidebar.
+                Use the top icons to go to parent folder (<code>..</code>), <strong>Download</strong> selected
+                file directly to your <code>Downloads</code> folder, <strong>Upload</strong> a local file,
+                refresh, create folders, delete files, or toggle hidden dotfiles (<code>.*</code>).
               </p>
 
-              <h4>4. Customizing Fonts &amp; Colors</h4>
+              <h4>4. Games &amp; Customization</h4>
               <p>
-                Open <strong>Settings → Terminal</strong> to change the font family, default font size,
-                and terminal color scheme (Nehra Dark, Matrix Green, Dracula, Ubuntu Dark, Classic Light).
+                Click <strong>Games</strong> in the ribbon bar to play <strong>Snake</strong> or{" "}
+                <strong>Tetris</strong>. Open <strong>Settings → Terminal</strong> to change the font family,
+                default font size, and color scheme.
               </p>
 
               <p className="hint" style={{ marginTop: 8 }}>
@@ -2426,7 +2789,7 @@ function App() {
               <div className="modal-header">
                 <span>
                   {activeModal === "servers" && "Built-in Network Servers"}
-                  {activeModal === "games" && "Terminal Games"}
+                  {activeModal === "games" && "NehraXterm Games Hub"}
                   {activeModal === "tunneling" && "SSH Tunneling (Port Forwarding)"}
                   {activeModal === "packages" && "Packages Manager"}
                 </span>
@@ -2438,9 +2801,7 @@ function App() {
                 {activeModal === "servers" && (
                   <p>Quickly start local SSH, SFTP, HTTP, FTP, or TFTP daemon services here.</p>
                 )}
-                {activeModal === "games" && (
-                  <p>Classic terminal mini-games (Snake, Tetris, 2048) integration coming soon.</p>
-                )}
+                {activeModal === "games" && <GamesHub />}
                 {activeModal === "tunneling" && (
                   <p>Configure Local (-L), Remote (-R), and Dynamic SOCKS (-D) SSH port forwarding tunnels.</p>
                 )}
