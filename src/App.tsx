@@ -3,6 +3,8 @@ import { Terminal } from "@xterm/xterm";
 import { FitAddon } from "@xterm/addon-fit";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { check } from "@tauri-apps/plugin-updater";
+import { relaunch } from "@tauri-apps/plugin-process";
 import "@xterm/xterm/css/xterm.css";
 import "./App.css";
 
@@ -791,6 +793,31 @@ function App() {
   const [multiExec, setMultiExec] = useState(false);
   const [multiExecCmd, setMultiExecCmd] = useState("");
 
+  // Auto-Updater Function & Startup Check
+  const checkForUpdates = async (manual = false) => {
+    try {
+      const update = await check();
+      if (update) {
+        const ok = confirm(
+          `NehraXterm v${update.version} is available!\n\n${update.body || "New features and bug fixes."}\n\nDownload and install now?`
+        );
+        if (ok) {
+          await update.downloadAndInstall();
+          alert("Update installed! NehraXterm will now restart.");
+          await relaunch();
+        }
+      } else if (manual) {
+        alert("You are running the latest version of NehraXterm.");
+      }
+    } catch (err) {
+      if (manual) alert(`Update check failed: ${err}`);
+    }
+  };
+
+  useEffect(() => {
+    checkForUpdates(false);
+  }, []);
+
   // Macro Recording State
   const [isRecording, setIsRecording] = useState(false);
   const recordedBufferRef = useRef("");
@@ -1302,7 +1329,7 @@ function App() {
       name: "Help",
       items: [
         { label: "📘 Documentation", action: () => setActiveModal("docs") },
-        { label: "🌐 Check for updates", action: () => alert("You are running the latest version of NehraXterm (v0.1.0).") },
+        { label: "🌐 Check for updates", action: () => checkForUpdates(true) },
         { label: "📝 View NehraXterm log file", action: () => alert("Log file location: %APPDATA%/NehraXterm/nehraxterm.log") },
         { label: "🪄 Try NehraXterm Pro Customizer", action: () => setActiveModal("settings") },
         { label: "ℹ️ About NehraXterm", action: () => setActiveModal("help") },
