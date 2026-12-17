@@ -197,7 +197,6 @@ fn start_terminal(
         thread::spawn(move || {
             let mut buf = [0u8; 4096];
             loop {
-                // Only touch the SSH channel when SFTP/Monitor is not holding the session lock
                 if let Ok(_guard) = term_sess.try_lock() {
                     while let Ok((c, r)) = resize_rx.try_recv() {
                         let _ = channel.request_pty_size(c, r, None, None);
@@ -249,6 +248,17 @@ fn start_terminal(
         .map_err(|e| e.to_string())?;
 
     let cmd = match proto.as_str() {
+        "BASH" => {
+            if cfg!(target_os = "windows") {
+                if Path::new(r"C:\Program Files\Git\bin\bash.exe").exists() {
+                    CommandBuilder::new(r"C:\Program Files\Git\bin\bash.exe")
+                } else {
+                    CommandBuilder::new("wsl.exe")
+                }
+            } else {
+                CommandBuilder::new("/bin/bash")
+            }
+        }
         "TELNET" => {
             let mut c = CommandBuilder::new("telnet");
             c.arg(&target_host);

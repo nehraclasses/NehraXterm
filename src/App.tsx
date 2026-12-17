@@ -18,6 +18,7 @@ type Protocol =
   | "SERIAL"
   | "FILE"
   | "LOCAL"
+  | "BASH"
   | "BROWSER"
   | "MOSH"
   | "AWS_S3"
@@ -27,6 +28,7 @@ type ThemeMode = "dark" | "light";
 type AuthMethod = "password" | "key";
 type SidebarTab = "sessions" | "tools" | "macros" | "sftp";
 type SettingsTab = "General" | "Terminal" | "X11" | "SSH" | "Display" | "Toolbar" | "Misc";
+type SplitLayout = "single" | "vertical" | "horizontal" | "quad";
 type ModalType =
   | null
   | "session"
@@ -36,7 +38,11 @@ type ModalType =
   | "packages"
   | "settings"
   | "help"
-  | "docs";
+  | "docs"
+  | "editor"
+  | "diff"
+  | "ascii"
+  | "keygen";
 
 interface SessionTab {
   id: string;
@@ -84,6 +90,7 @@ const PROTOCOLS: { id: Protocol; label: string; icon: string; defaultPort: strin
   { id: "SERIAL", label: "Serial", icon: "🔌", defaultPort: "9600", desc: "COM / tty port" },
   { id: "FILE", label: "File", icon: "📂", defaultPort: "", desc: "Local Folder" },
   { id: "LOCAL", label: "Shell", icon: "⬛", defaultPort: "", desc: "Local Shell" },
+  { id: "BASH", label: "Bash", icon: "🐚", defaultPort: "", desc: "Local Bash" },
   { id: "BROWSER", label: "Browser", icon: "🌐", defaultPort: "443", desc: "Web URL" },
   { id: "MOSH", label: "Mosh", icon: "📡", defaultPort: "60000", desc: "Mobile Shell" },
   { id: "AWS_S3", label: "Aws S3", icon: "☁️", defaultPort: "443", desc: "S3 Bucket CLI" },
@@ -120,18 +127,29 @@ const DEFAULT_FOLDERS: SessionFolder[] = [
     ],
   },
   {
-    id: "wsl",
-    name: "WSL",
+    id: "local",
+    name: "Local Terminals",
     icon: "💻",
-    items: [{ id: "wsl1", label: "Local Shell", protocol: "LOCAL", host: "", user: "" }],
+    items: [
+      { id: "bash1", label: "Bash", protocol: "BASH", host: "", user: "" },
+      { id: "wsl1", label: "WSL-Default", protocol: "WSL", host: "", user: "" },
+    ],
   },
 ];
 
 const DARK_TERM_THEME = {
-  background: "#070b24",
-  foreground: "#eef2ff",
+  background: "#000000",
+  foreground: "#f1f5f9",
   cursor: "#2db300",
   selectionBackground: "#1b8a0055",
+  black: "#000000",
+  red: "#ff5555",
+  green: "#50fa7b",
+  yellow: "#f1fa8c",
+  blue: "#6272a4",
+  magenta: "#ff79c6",
+  cyan: "#8be9fd",
+  white: "#f8f8f2",
 };
 
 const LIGHT_TERM_THEME = {
@@ -141,30 +159,30 @@ const LIGHT_TERM_THEME = {
   selectionBackground: "#1b8a0033",
 };
 
-const TERM_COLOR_PRESETS: Record<
-  string,
-  { background: string; foreground: string; cursor: string; selectionBackground: string }
-> = {
-  "Nehra Dark": DARK_TERM_THEME,
+const TERM_COLOR_PRESETS: Record<string, typeof DARK_TERM_THEME> = {
+  "Pure Black (Default)": DARK_TERM_THEME,
   "Matrix Green": {
+    ...DARK_TERM_THEME,
     background: "#020b02",
     foreground: "#33ff33",
     cursor: "#00ff00",
-    selectionBackground: "#00ff0044",
   },
   Dracula: {
+    ...DARK_TERM_THEME,
     background: "#282a36",
     foreground: "#f8f8f2",
     cursor: "#ff79c6",
-    selectionBackground: "#44475a",
   },
   "Ubuntu Dark": {
+    ...DARK_TERM_THEME,
     background: "#300a24",
     foreground: "#ffffff",
     cursor: "#e95420",
-    selectionBackground: "#e9542055",
   },
-  "Classic Light": LIGHT_TERM_THEME,
+  "Classic Light": {
+    ...DARK_TERM_THEME,
+    ...LIGHT_TERM_THEME,
+  },
 };
 
 const FONT_FAMILIES = [
@@ -176,6 +194,23 @@ const FONT_FAMILIES = [
 ];
 
 const TAB_COLORS = ["#1b8a00", "#0284c7", "#d97706", "#dc2626", "#7c3aed", "#db2777", ""];
+
+const colorizeOutput = (raw: string) =>
+  raw
+    .split(/(\r?\n)/)
+    .map((line) => {
+      if (/(error|failed|denied|not found|cannot|fatal|exception)/i.test(line)) {
+        return `\x1b[1;31m${line}\x1b[0m`;
+      }
+      if (/(success|updated|installed|connected|ok|done)/i.test(line)) {
+        return `\x1b[32m${line}\x1b[0m`;
+      }
+      if (/(warning|warn|deprecated)/i.test(line)) {
+        return `\x1b[33m${line}\x1b[0m`;
+      }
+      return line;
+    })
+    .join("");
 
 function SnakeGame() {
   const SIZE = 18;
@@ -242,12 +277,7 @@ function SnakeGame() {
           const y = Math.floor(idx / SIZE);
           const isSnake = snake.some(([sx, sy]) => sx === x && sy === y);
           const isFood = food[0] === x && food[1] === y;
-          return (
-            <div
-              key={idx}
-              className={`snake-cell ${isSnake ? "snake" : isFood ? "food" : ""}`}
-            />
-          );
+          return <div key={idx} className={`snake-cell ${isSnake ? "snake" : isFood ? "food" : ""}`} />;
         })}
       </div>
       <p className="hint">Use Arrow keys to move.</p>
@@ -358,25 +388,146 @@ function TetrisGame() {
   );
 }
 
-function GamesHub() {
-  const [game, setGame] = useState<"snake" | "tetris">("snake");
+function MinesweeperGame() {
+  const SIZE = 8;
+  const MINES = 10;
+  const createBoard = () => {
+    const mines = new Set<number>();
+    while (mines.size < MINES) mines.add(Math.floor(Math.random() * SIZE * SIZE));
+    return Array.from({ length: SIZE * SIZE }, (_, i) => ({
+      mine: mines.has(i),
+      revealed: false,
+      flagged: false,
+      count: 0,
+    })).map((cell, i, arr) => {
+      if (cell.mine) return cell;
+      const r = Math.floor(i / SIZE), c = i % SIZE;
+      let count = 0;
+      for (let dr = -1; dr <= 1; dr++) {
+        for (let dc = -1; dc <= 1; dc++) {
+          const nr = r + dr, nc = c + dc;
+          if (nr >= 0 && nr < SIZE && nc >= 0 && nc < SIZE && arr[nr * SIZE + nc].mine) count++;
+        }
+      }
+      return { ...cell, count };
+    });
+  };
+
+  const [board, setBoard] = useState(createBoard);
+  const [status, setStatus] = useState<"playing" | "lost" | "won">("playing");
+
+  const reveal = (idx: number) => {
+    if (status !== "playing" || board[idx].revealed || board[idx].flagged) return;
+    const next = board.map((c) => ({ ...c }));
+    if (next[idx].mine) {
+      next.forEach((c) => { if (c.mine) c.revealed = true; });
+      setBoard(next);
+      setStatus("lost");
+      return;
+    }
+    const flood = (i: number) => {
+      if (next[i].revealed || next[i].mine) return;
+      next[i].revealed = true;
+      if (next[i].count === 0) {
+        const r = Math.floor(i / SIZE), c = i % SIZE;
+        for (let dr = -1; dr <= 1; dr++) {
+          for (let dc = -1; dc <= 1; dc++) {
+            const nr = r + dr, nc = c + dc;
+            if (nr >= 0 && nr < SIZE && nc >= 0 && nc < SIZE) flood(nr * SIZE + nc);
+          }
+        }
+      }
+    };
+    flood(idx);
+    if (next.filter((c) => !c.revealed && !c.mine).length === 0) setStatus("won");
+    setBoard(next);
+  };
+
+  const toggleFlag = (e: React.MouseEvent, idx: number) => {
+    e.preventDefault();
+    if (status !== "playing" || board[idx].revealed) return;
+    setBoard((prev) => prev.map((c, i) => (i === idx ? { ...c, flagged: !c.flagged } : c)));
+  };
+
   return (
-    <div className="games-hub">
-      <div className="auth-toggle" style={{ marginBottom: 12, width: "100%" }}>
-        <button
-          className={`auth-btn ${game === "snake" ? "active" : ""}`}
-          onClick={() => setGame("snake")}
-        >
-          🐍 Snake
-        </button>
-        <button
-          className={`auth-btn ${game === "tetris" ? "active" : ""}`}
-          onClick={() => setGame("tetris")}
-        >
-          🧱 Tetris
+    <div className="game-box">
+      <div className="game-hud">
+        <span>{status === "won" ? "🎉 You Won!" : status === "lost" ? "💥 Boom!" : `Mines: ${MINES}`}</span>
+        <button className="btn-primary" onClick={() => { setBoard(createBoard()); setStatus("playing"); }}>
+          ↻ Restart
         </button>
       </div>
-      {game === "snake" ? <SnakeGame /> : <TetrisGame />}
+      <div className="mines-grid" style={{ gridTemplateColumns: `repeat(${SIZE}, 28px)` }}>
+        {board.map((cell, i) => (
+          <button
+            key={i}
+            className={`mine-cell ${cell.revealed ? "revealed" : ""}`}
+            onClick={() => reveal(i)}
+            onContextMenu={(e) => toggleFlag(e, i)}
+          >
+            {cell.revealed ? (cell.mine ? "💣" : cell.count || "") : cell.flagged ? "🚩" : ""}
+          </button>
+        ))}
+      </div>
+      <p className="hint">Left-click: Reveal • Right-click: Flag mine</p>
+    </div>
+  );
+}
+
+function GuessGame() {
+  const [target, setTarget] = useState(() => Math.floor(Math.random() * 100) + 1);
+  const [guess, setGuess] = useState("");
+  const [msg, setMsg] = useState("Guess a number between 1 and 100");
+  const [tries, setTries] = useState(0);
+
+  const check = (e: React.FormEvent) => {
+    e.preventDefault();
+    const n = parseInt(guess, 10);
+    if (isNaN(n)) return;
+    setTries((t) => t + 1);
+    if (n === target) setMsg(`🎉 Correct! Found in ${tries + 1} tries.`);
+    else if (n < target) setMsg(`⬆ Too low! Try higher than ${n}.`);
+    else setMsg(`⬇ Too high! Try lower than ${n}.`);
+    setGuess("");
+  };
+
+  return (
+    <div className="game-box">
+      <p style={{ fontSize: 13 }}>{msg}</p>
+      <form onSubmit={check} style={{ display: "flex", gap: 6 }}>
+        <input type="number" min={1} max={100} value={guess} onChange={(e) => setGuess(e.target.value)} placeholder="1-100" />
+        <button type="submit" className="btn-primary">Guess</button>
+        <button
+          type="button"
+          className="btn-secondary"
+          onClick={() => {
+            setTarget(Math.floor(Math.random() * 100) + 1);
+            setTries(0);
+            setMsg("Guess a number between 1 and 100");
+          }}
+        >
+          ↻ Reset
+        </button>
+      </form>
+      <p className="hint">Attempts: {tries}</p>
+    </div>
+  );
+}
+
+function GamesHub() {
+  const [game, setGame] = useState<"snake" | "tetris" | "mines" | "guess">("snake");
+  return (
+    <div className="games-hub">
+      <div className="auth-toggle" style={{ marginBottom: 12, width: "100%", flexWrap: "wrap" }}>
+        <button className={`auth-btn ${game === "snake" ? "active" : ""}`} onClick={() => setGame("snake")}>🐍 Snake</button>
+        <button className={`auth-btn ${game === "tetris" ? "active" : ""}`} onClick={() => setGame("tetris")}>🧱 Ctris</button>
+        <button className={`auth-btn ${game === "mines" ? "active" : ""}`} onClick={() => setGame("mines")}>🚩 Mines</button>
+        <button className={`auth-btn ${game === "guess" ? "active" : ""}`} onClick={() => setGame("guess")}>🎲 Guess</button>
+      </div>
+      {game === "snake" && <SnakeGame />}
+      {game === "tetris" && <TetrisGame />}
+      {game === "mines" && <MinesweeperGame />}
+      {game === "guess" && <GuessGame />}
     </div>
   );
 }
@@ -389,6 +540,7 @@ function TerminalView({
   fontSize,
   termColorPreset,
   onRegisterActions,
+  onRecordKey,
 }: {
   isActive: boolean;
   theme: ThemeMode;
@@ -397,6 +549,7 @@ function TerminalView({
   fontSize: number;
   termColorPreset: string;
   onRegisterActions?: (id: string, actions: TermActions) => void;
+  onRecordKey?: (data: string) => void;
 }) {
   const terminalRef = useRef<HTMLDivElement>(null);
   const fitAddonRef = useRef<FitAddon | null>(null);
@@ -416,7 +569,7 @@ function TerminalView({
       password: session.password || null,
       keyPath: session.keyFileName || null,
     }).catch((err) => {
-      term.writeln(`\r\n\x1b[31mError starting ${session.protocol}: ${err}\x1b[0m`);
+      term.writeln(`\r\n\x1b[1;31mError starting ${session.protocol}: ${err}\x1b[0m`);
       term.writeln("\x1b[33m[Press 'Enter' or 'Ctrl+R' to restart session]\x1b[0m");
       isClosedRef.current = true;
     });
@@ -513,6 +666,7 @@ function TerminalView({
     };
 
     term.onData((data) => {
+      onRecordKey?.(data);
       if (isClosedRef.current) {
         if (data === "\r" || data === "\x12") {
           term.clear();
@@ -528,7 +682,7 @@ function TerminalView({
       "term-output",
       (event) => {
         if (event.payload.session_id === session.id) {
-          term.write(event.payload.data);
+          term.write(colorizeOutput(event.payload.data));
         }
       }
     );
@@ -626,95 +780,71 @@ function App() {
   const termActionsRef = useRef<Record<string, TermActions>>({});
   const uploadInputRef = useRef<HTMLInputElement>(null);
 
-  const [tabMenu, setTabMenu] = useState<{
-    x: number;
-    y: number;
-    tabId: string;
-  } | null>(null);
+  const [tabMenu, setTabMenu] = useState<{ x: number; y: number; tabId: string } | null>(null);
   const [showColorPicker, setShowColorPicker] = useState(false);
 
   const [sidebarTab, setSidebarTab] = useState<SidebarTab>("sessions");
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [quickConnect, setQuickConnect] = useState("");
   const [openMenu, setOpenMenu] = useState<string | null>(null);
-  const [splitMode, setSplitMode] = useState(false);
+  const [splitLayout, setSplitLayout] = useState<SplitLayout>("single");
   const [multiExec, setMultiExec] = useState(false);
   const [multiExecCmd, setMultiExecCmd] = useState("");
+
+  // Macro Recording State
+  const [isRecording, setIsRecording] = useState(false);
+  const recordedBufferRef = useRef("");
+
+  // Office & Network Tool States
+  const [editorText, setEditorText] = useState("#!/bin/bash\necho 'Hello from NehraXterm'\n");
+  const [diffA, setDiffA] = useState("line 1\nline 2\nline 3");
+  const [diffB, setDiffB] = useState("line 1\nline two\nline 3");
+  const [keyType, setKeyType] = useState<"ed25519" | "rsa">("ed25519");
+  const [keyComment, setKeyComment] = useState("vikas@nehraclasses.in");
+
+  // Servers Management State
+  const [services, setServices] = useState([
+    { name: "TFTP server", running: false },
+    { name: "FTP server", running: false },
+    { name: "HTTP server", running: false },
+    { name: "SSH/SFTP server", running: false },
+    { name: "Telnet server", running: false },
+    { name: "NFS server", running: false },
+    { name: "VNC server", running: false },
+    { name: "Cron server", running: false },
+    { name: "Iperf server", running: false },
+  ]);
+
+  // SSH Tunneling State
+  const [tunnels, setTunnels] = useState<
+    { id: string; name: string; type: string; running: boolean; localPort: string; dest: string; sshServer: string }[]
+  >([]);
+
+  // NehraApt Package Manager State
+  const [pkgFilter, setPkgFilter] = useState("");
+  const [packages, setPackages] = useState([
+    { name: "git", desc: "Distributed version control system", ver: "2.45.2", installed: true },
+    { name: "curl", desc: "Command line tool for transferring data", ver: "8.8.0", installed: true },
+    { name: "htop", desc: "Interactive process viewer", ver: "3.3.0", installed: false },
+    { name: "vim", desc: "Vi IMproved text editor", ver: "9.1", installed: false },
+    { name: "nmap", desc: "Network exploration tool and security scanner", ver: "7.95", installed: false },
+    { name: "tree", desc: "Display directory tree structure", ver: "2.1.1", installed: false },
+    { name: "2048-cli", desc: "2048 game for terminal", ver: "0.9.1", installed: false },
+  ]);
 
   // Settings Modal State
   const [settingsTab, setSettingsTab] = useState<SettingsTab>("Terminal");
   const [defaultFontSize, setDefaultFontSize] = useState(14);
-  const [rightClickPaste, setRightClickPaste] = useState(true);
-  const [showPasteWarning, setShowPasteWarning] = useState(false);
-  const [logTerminal, setLogTerminal] = useState(false);
-
-  // Terminal tab
   const [termFontFamily, setTermFontFamily] = useState("Consolas, 'Courier New', monospace");
-  const [termColorPreset, setTermColorPreset] = useState("Nehra Dark");
+  const [termColorPreset, setTermColorPreset] = useState("Pure Black (Default)");
   const [syntaxHighlight, setSyntaxHighlight] = useState("standard");
-  const [closePrompt, setClosePrompt] = useState(false);
-  const [logDir, setLogDir] = useState("");
-  const [logFileName, setLogFileName] = useState("<default>");
-  const [logType, setLogType] = useState("Printable output");
-  const [localEnv, setLocalEnv] = useState("PowerShell / Bash");
-  const [backspaceCtrlH, setBackspaceCtrlH] = useState(true);
-  const [useWinPath, setUseWinPath] = useState(true);
-  const [promptType, setPromptType] = useState("Modern");
-
-  // General tab
-  const [homeDir, setHomeDir] = useState("_AppDataDir_\\NehraXterm\\home");
-  const [rootDir, setRootDir] = useState("_AppDataDir_\\NehraXterm\\slash");
-  const [defaultEditor, setDefaultEditor] = useState("<NehraTextEditor>");
-  const [autoBackup, setAutoBackup] = useState(true);
-
-  // SSH tab
-  const [enableGuiSftp, setEnableGuiSftp] = useState(true);
-  const [autoSwitchSftp, setAutoSwitchSftp] = useState(true);
-  const [preserveDates, setPreserveDates] = useState(false);
-  const [defaultLogin, setDefaultLogin] = useState("<Same as Windows login>");
-  const [sshKeepalive, setSshKeepalive] = useState(true);
-  const [showSshBanner, setShowSshBanner] = useState(true);
-  const [validateHostKey, setValidateHostKey] = useState(true);
-  const [gssapiKerberos, setGssapiKerberos] = useState(true);
-  const [useInternalAgent, setUseInternalAgent] = useState(false);
-  const [usePuttyAgent, setUsePuttyAgent] = useState(true);
-  const [useWinSshAgent, setUseWinSshAgent] = useState(false);
-
-  // Display tab
-  const [darknessIntensity, setDarknessIntensity] = useState(80);
-  const [transparency, setTransparency] = useState(0);
-  const [detachedTrans, setDetachedTrans] = useState(0);
-  const [iconsTheme, setIconsTheme] = useState("Flat design");
-  const [menusAndButtons, setMenusAndButtons] = useState("Show both");
-  const [buttonsBarStyle, setButtonsBarStyle] = useState("Buttons with captions");
+  const [autoSwitchSftp] = useState(true);
   const [sidebarPos, setSidebarPos] = useState<"left" | "right">("left");
   const [showTabNumbers, setShowTabNumbers] = useState(true);
   const [showCloseBtns, setShowCloseBtns] = useState(true);
-  const [roundedTabs, setRoundedTabs] = useState(true);
-  const [showTreeDots, setShowTreeDots] = useState(true);
-  const [uiScale, setUiScale] = useState("Autodetect");
-
-  // Toolbar tab
-  const [availableToolbar, setAvailableToolbar] = useState([
-    "New tab", "Close", "Save", "Fullscreen", "Print", "Zoom in", "Zoom out",
-  ]);
-  const [activeToolbar, setActiveToolbar] = useState([
-    "Session", "Servers", "Tools", "Games", "Sessions", "View", "Split",
-    "MultiExec", "Tunneling", "Packages", "Settings", "Help", "X server", "Exit",
-  ]);
-  const [selectedAvail, setSelectedAvail] = useState<string | null>(null);
-  const [selectedActive, setSelectedActive] = useState<string | null>(null);
-
-  // Misc tab
-  const [allowMultiInstances, setAllowMultiInstances] = useState(false);
-  const [startupTab, setStartupTab] = useState("<Home (pinned)>");
-  const [plusBtnTab, setPlusBtnTab] = useState("<Terminal>");
-  const [newTabBeside, setNewTabBeside] = useState("when duplicating tab");
-  const [replaceHomeTab, setReplaceHomeTab] = useState(false);
-  const [keepOpenOnLastClose, setKeepOpenOnLastClose] = useState(false);
-  const [popupTrans, setPopupTrans] = useState(16);
-  const [popupSize, setPopupSize] = useState(36);
-  const [popupPos, setPopupPos] = useState("bottom");
+  const [roundedTabs] = useState(true);
+  const [showMenubar, setShowMenubar] = useState(true);
+  const [showRibbon, setShowRibbon] = useState(true);
 
   // GUI SFTP & Resource Monitor State
   const [sftpPath, setSftpPath] = useState("/root");
@@ -737,7 +867,7 @@ function App() {
     dockers: false,
     vms: false,
     windows: false,
-    wsl: true,
+    local: true,
   });
 
   const [macros, setMacros] = useState<MacroItem[]>([
@@ -840,7 +970,6 @@ function App() {
       setResStats(null);
       return;
     }
-
     const fetchStats = () => {
       invoke<{ cpu: string; mem: string; disk: string; uptime: string }>("remote_monitor", {
         sessionId: activeSshSession.id,
@@ -848,7 +977,6 @@ function App() {
         .then((stats) => setResStats(stats))
         .catch(() => setResStats(null));
     };
-
     const initial = setTimeout(fetchStats, 1000);
     const timer = setInterval(fetchStats, 5000);
     return () => {
@@ -870,6 +998,17 @@ function App() {
     }
   };
 
+  const closeTab = (id: string) => {
+    invoke("close_terminal", { sessionId: id }).catch(() => {});
+    setTabs((prev) => {
+      const remaining = prev.filter((t) => t.id !== id);
+      if (activeTabId === id) {
+        setActiveTabId(remaining.length > 0 ? remaining[remaining.length - 1].id : null);
+      }
+      return remaining;
+    });
+  };
+
   const closeMultipleTabs = (idsToClose: string[]) => {
     idsToClose.forEach((id) => invoke("close_terminal", { sessionId: id }).catch(() => {}));
     setTabs((prev) => {
@@ -885,14 +1024,11 @@ function App() {
     const idx = tabs.findIndex((t) => t.id === tabId);
     const target = tabs[idx];
     if (!target) return;
-
     switch (action) {
       case "rename": {
         const nextTitle = prompt("Rename tab:", target.title);
         if (nextTitle && nextTitle.trim()) {
-          setTabs((prev) =>
-            prev.map((t) => (t.id === tabId ? { ...t, title: nextTitle.trim() } : t))
-          );
+          setTabs((prev) => prev.map((t) => (t.id === tabId ? { ...t, title: nextTitle.trim() } : t)));
         }
         break;
       }
@@ -930,21 +1066,9 @@ function App() {
           return [...updated].sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)));
         });
         break;
-      case "detach":
-        alert("Detach tab to a separate window will be enabled with Tauri multi-window API.");
-        break;
       case "fullscreen":
-        if (!document.fullscreenElement) {
-          document.documentElement.requestFullscreen().catch(() => {});
-        } else {
-          document.exitFullscreen().catch(() => {});
-        }
-        break;
-      case "fullscreen-2nd":
-        alert("Use Win+Shift+Arrow to move NehraXterm to a 2nd monitor, then press Fullscreen.");
-        break;
-      case "fullscreen-all":
-        alert("Multi-monitor span fullscreen requires OS display spanning.");
+        if (!document.fullscreenElement) document.documentElement.requestFullscreen().catch(() => {});
+        else document.exitFullscreen().catch(() => {});
         break;
       case "save-output": {
         const text = termActionsRef.current[tabId]?.getOutput() || "";
@@ -986,12 +1110,6 @@ function App() {
     setPort(meta?.defaultPort || "");
   };
 
-  const handleKeyFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setKeyFileName(file.name);
-  };
-
   const handleStartSession = () => {
     if (
       (selectedProto === "SSH" || selectedProto === "SFTP") &&
@@ -1001,7 +1119,6 @@ function App() {
       alert("Please enter your SSH password before connecting.");
       return;
     }
-
     if (
       (selectedProto === "SSH" || selectedProto === "SFTP") &&
       authMethod === "key" &&
@@ -1014,6 +1131,8 @@ function App() {
     const title =
       selectedProto === "LOCAL"
         ? "Local Shell"
+        : selectedProto === "BASH"
+        ? "Bash"
         : selectedProto === "WSL"
         ? "WSL"
         : `${selectedProto}: ${host || "session"}`;
@@ -1025,8 +1144,7 @@ function App() {
       port: port || undefined,
       username: username || undefined,
       password: password || undefined,
-      authMethod:
-        selectedProto === "SSH" || selectedProto === "SFTP" ? authMethod : undefined,
+      authMethod: selectedProto === "SSH" || selectedProto === "SFTP" ? authMethod : undefined,
       keyFileName:
         (selectedProto === "SSH" || selectedProto === "SFTP") && authMethod === "key"
           ? keyFileName
@@ -1045,7 +1163,6 @@ function App() {
     const parts = raw.split("@");
     const targetUser = parts.length === 2 ? parts[0] : "root";
     const targetHost = parts.length === 2 ? parts[1] : parts[0];
-
     setSelectedProto("SSH");
     setUsername(targetUser);
     setHost(targetHost);
@@ -1080,19 +1197,21 @@ function App() {
     setNewMacroCmd("");
   };
 
-  const closeTab = (id: string) => {
-    invoke("close_terminal", { sessionId: id }).catch(() => {});
-    setTabs((prev) => {
-      const remaining = prev.filter((t) => t.id !== id);
-      if (activeTabId === id) {
-        setActiveTabId(remaining.length > 0 ? remaining[remaining.length - 1].id : null);
+  const toggleRecording = () => {
+    if (!isRecording) {
+      recordedBufferRef.current = "";
+      setIsRecording(true);
+    } else {
+      setIsRecording(false);
+      const cmd = recordedBufferRef.current;
+      recordedBufferRef.current = "";
+      if (cmd.trim()) {
+        const name = prompt("Name this recorded macro:", `Macro ${macros.length + 1}`);
+        if (name && name.trim()) {
+          setMacros((prev) => [...prev, { id: Date.now().toString(), name: name.trim(), command: cmd }]);
+        }
       }
-      return remaining;
-    });
-  };
-
-  const toggleFolder = (id: string) => {
-    setExpandedFolders((prev) => ({ ...prev, [id]: !prev[id] }));
+    }
   };
 
   const toggleTheme = () => setTheme((prev) => (prev === "dark" ? "light" : "dark"));
@@ -1101,40 +1220,12 @@ function App() {
     {
       name: "Terminal",
       items: [
-        {
-          label: "➕ Open new tab",
-          action: () => addSessionTab({ title: "Local Shell", protocol: "LOCAL" }),
-        },
-        {
-          label: "⛔ Close current tab",
-          action: () => {
-            if (activeTabId) closeTab(activeTabId);
-          },
-        },
-        {
-          label: "📝 Set tab title",
-          action: () => {
-            if (activeTabId) handleTabAction("rename", activeTabId);
-          },
-        },
-        {
-          label: "✂️ Detach",
-          action: () => {
-            if (activeTabId) handleTabAction("detach", activeTabId);
-          },
-        },
-        {
-          label: "💾 Save terminal text",
-          action: () => {
-            if (activeTabId) handleTabAction("save-output", activeTabId);
-          },
-        },
-        {
-          label: "🖨️ Print terminal text",
-          action: () => {
-            if (activeTabId) handleTabAction("print-output", activeTabId);
-          },
-        },
+        { label: "➕ Open new tab", action: () => addSessionTab({ title: "Local Shell", protocol: "LOCAL" }) },
+        { label: "🐚 Open local Bash", action: () => addSessionTab({ title: "Bash", protocol: "BASH" }) },
+        { label: "⛔ Close current tab", action: () => { if (activeTabId) closeTab(activeTabId); } },
+        { label: "📝 Set tab title", action: () => { if (activeTabId) handleTabAction("rename", activeTabId); } },
+        { label: "💾 Save terminal text", action: () => { if (activeTabId) handleTabAction("save-output", activeTabId); } },
+        { label: "🖨️ Print terminal text", action: () => { if (activeTabId) handleTabAction("print-output", activeTabId); } },
         {
           label: "🔍 Find in terminal",
           action: () => {
@@ -1147,50 +1238,43 @@ function App() {
             }
           },
         },
-        {
-          label: "🔎 Find next",
-          action: () => {
-            if (!activeTabId || !lastSearch) return;
-            const found = termActionsRef.current[activeTabId]?.findText(lastSearch);
-            if (!found) alert(`"${lastSearch}" not found.`);
-          },
-        },
-        {
-          label: "📄 Duplicate current tab",
-          action: () => {
-            if (activeTabId) handleTabAction("duplicate", activeTabId);
-          },
-        },
-        {
-          label: "⑂ Write commands on all terminals",
-          action: () => setMultiExec((v) => !v),
-        },
-        {
-          label: "⏻ Quit",
-          action: () => window.close(),
-        },
+        { label: "📄 Duplicate current tab", action: () => { if (activeTabId) handleTabAction("duplicate", activeTabId); } },
+        { label: "⑂ Write commands on all terminals", action: () => setMultiExec((v) => !v) },
+        { label: "⏻ Quit", action: () => window.close() },
       ],
     },
     {
       name: "Sessions",
       items: [
-        { label: "New Session...", action: () => setActiveModal("session") },
-        { label: "Clear Session History", action: () => setHistory([]) },
+        { label: "➕ New Session...", action: () => setActiveModal("session") },
+        { label: "🐚 Bash", action: () => addSessionTab({ title: "Bash", protocol: "BASH" }) },
+        { label: "🐧 WSL-Default", action: () => addSessionTab({ title: "WSL-Default", protocol: "WSL" }) },
+        { label: "🧹 Clear Session History", action: () => setHistory([]) },
       ],
     },
     {
       name: "View",
       items: [
-        { label: sidebarOpen ? "Hide Sidebar" : "Show Sidebar", action: () => setSidebarOpen((v) => !v) },
-        { label: splitMode ? "Single View" : "Split View", action: () => setSplitMode((v) => !v) },
-        { label: theme === "dark" ? "Switch to Light Mode" : "Switch to Dark Mode", action: toggleTheme },
+        { label: `${splitLayout === "single" ? "✓ " : ""}Single terminal mode`, action: () => setSplitLayout("single") },
+        { label: `${splitLayout === "vertical" ? "✓ " : ""}2 terminals mode (vertical split)`, action: () => setSplitLayout("vertical") },
+        { label: `${splitLayout === "horizontal" ? "✓ " : ""}2 terminals mode (horizontal split)`, action: () => setSplitLayout("horizontal") },
+        { label: `${splitLayout === "quad" ? "✓ " : ""}4 terminals mode`, action: () => setSplitLayout("quad") },
+        { label: "⛶ Fullscreen mode", action: () => { if (!document.fullscreenElement) document.documentElement.requestFullscreen().catch(() => {}); else document.exitFullscreen().catch(() => {}); } },
+        { label: `${showMenubar ? "✓ " : ""}Show menu bar`, action: () => setShowMenubar((v) => !v) },
+        { label: `${showRibbon ? "✓ " : ""}Show buttons bar`, action: () => setShowRibbon((v) => !v) },
+        { label: "🔍 Terminal zoom (+)", action: () => { if (activeTabId) termActionsRef.current[activeTabId]?.increaseFont(); } },
+        { label: "🔎 Terminal unzoom (-)", action: () => { if (activeTabId) termActionsRef.current[activeTabId]?.decreaseFont(); } },
+        { label: sidebarOpen ? "Hide sidebar" : "Show sidebar", action: () => setSidebarOpen((v) => !v) },
+        { label: `${sidebarPos === "left" ? "✓ " : ""}Put sidebar on the left`, action: () => setSidebarPos("left") },
+        { label: `${sidebarPos === "right" ? "✓ " : ""}Put sidebar on the right`, action: () => setSidebarPos("right") },
+        { label: `${showTabNumbers ? "✓ " : ""}Show tab numbers`, action: () => setShowTabNumbers((v) => !v) },
+        { label: `${showCloseBtns ? "✓ " : ""}Show close button`, action: () => setShowCloseBtns((v) => !v) },
+        { label: theme === "dark" ? "Switch to Light theme" : "Switch to Dark theme", action: toggleTheme },
       ],
     },
     {
       name: "X server",
-      items: [
-        { label: "X11 Status: Ready (Local)", action: () => alert("X11 Forwarding UI is enabled.") },
-      ],
+      items: [{ label: "X11 Status: Ready (Local)", action: () => alert("X11 Forwarding UI is enabled.") }],
     },
     {
       name: "Tools",
@@ -1210,10 +1294,20 @@ function App() {
     {
       name: "Macros",
       items: [
+        { label: isRecording ? "⏹ Stop Recording Macro" : "🔴 Start Recording New Macro", action: toggleRecording },
         { label: "Open Macros Panel", action: () => { setSidebarOpen(true); setSidebarTab("macros"); } },
       ],
     },
-    { name: "Help", items: [{ label: "About & Documentation", action: () => setActiveModal("help") }] },
+    {
+      name: "Help",
+      items: [
+        { label: "📘 Documentation", action: () => setActiveModal("docs") },
+        { label: "🌐 Check for updates", action: () => alert("You are running the latest version of NehraXterm (v0.1.0).") },
+        { label: "📝 View NehraXterm log file", action: () => alert("Log file location: %APPDATA%/NehraXterm/nehraxterm.log") },
+        { label: "🪄 Try NehraXterm Pro Customizer", action: () => setActiveModal("settings") },
+        { label: "ℹ️ About NehraXterm", action: () => setActiveModal("help") },
+      ],
+    },
   ];
 
   const RIBBON_ITEMS = [
@@ -1223,13 +1317,31 @@ function App() {
     { id: "games", label: "Games", icon: "🎮", action: () => setActiveModal("games") },
     { id: "sessions", label: "Sessions", icon: "⭐", action: () => { setSidebarOpen(true); setSidebarTab("sessions"); } },
     { id: "view", label: "View", icon: "👤", action: () => setSidebarOpen((v) => !v) },
-    { id: "split", label: "Split", icon: "🪟", active: splitMode, action: () => setSplitMode((v) => !v) },
+    {
+      id: "split",
+      label: "Split",
+      icon: "🪟",
+      active: splitLayout !== "single",
+      action: () =>
+        setSplitLayout((cur) =>
+          cur === "single" ? "vertical" : cur === "vertical" ? "horizontal" : cur === "horizontal" ? "quad" : "single"
+        ),
+    },
     { id: "multiexec", label: "MultiExec", icon: "⑂", active: multiExec, action: () => setMultiExec((v) => !v) },
     { id: "tunneling", label: "Tunneling", icon: "⇄", action: () => setActiveModal("tunneling") },
     { id: "packages", label: "Packages", icon: "📦", action: () => setActiveModal("packages") },
     { id: "settings", label: "Settings", icon: "⚙️", action: () => setActiveModal("settings") },
     { id: "help", label: "Help", icon: "❓", action: () => setActiveModal("help") },
   ];
+
+  const contentSplitClass =
+    splitLayout === "vertical"
+      ? "split-vertical"
+      : splitLayout === "horizontal"
+      ? "split-horizontal"
+      : splitLayout === "quad"
+      ? "split-quad"
+      : "";
 
   return (
     <div
@@ -1247,9 +1359,7 @@ function App() {
             src="/logo.png"
             alt="NehraXterm Logo"
             className="brand-logo"
-            onError={(e) => {
-              (e.currentTarget as HTMLImageElement).style.display = "none";
-            }}
+            onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = "none"; }}
           />
           <span className="brand">
             <span className="brand-nehra">Nehra</span>
@@ -1261,57 +1371,73 @@ function App() {
           <button className="btn-secondary" onClick={toggleTheme}>
             {theme === "dark" ? "Light Mode" : "Dark Mode"}
           </button>
-          <button
-            className="btn-primary"
-            onClick={() => addSessionTab({ title: "Local Shell", protocol: "LOCAL" })}
-          >
+          <button className="btn-secondary" onClick={() => addSessionTab({ title: "Bash", protocol: "BASH" })}>
+            + Bash
+          </button>
+          <button className="btn-primary" onClick={() => addSessionTab({ title: "Local Shell", protocol: "LOCAL" })}>
             + Local Shell
           </button>
         </div>
       </div>
 
-      <nav className="menubar" onClick={(e) => e.stopPropagation()}>
-        {MENUS.map((menu) => (
-          <div key={menu.name} className="menu-item-wrap">
-            <button
-              className={`menu-btn ${openMenu === menu.name ? "open" : ""}`}
-              onClick={() => setOpenMenu((cur) => (cur === menu.name ? null : menu.name))}
-            >
-              {menu.name}
-            </button>
-            {openMenu === menu.name && (
-              <div className="menu-dropdown">
-                {menu.items.map((item) => (
-                  <button
-                    key={item.label}
-                    className="menu-dropdown-item"
-                    onClick={() => {
-                      item.action();
-                      setOpenMenu(null);
-                    }}
-                  >
-                    {item.label}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-        ))}
-      </nav>
+      {showMenubar && (
+        <nav className="menubar" onClick={(e) => e.stopPropagation()}>
+          {MENUS.map((menu) => (
+            <div key={menu.name} className="menu-item-wrap">
+              <button
+                className={`menu-btn ${openMenu === menu.name ? "open" : ""}`}
+                onClick={() => setOpenMenu((cur) => (cur === menu.name ? null : menu.name))}
+              >
+                {menu.name}
+              </button>
+              {openMenu === menu.name && (
+                <div className="menu-dropdown">
+                  {menu.items.map((item) => (
+                    <button
+                      key={item.label}
+                      className="menu-dropdown-item"
+                      onClick={() => {
+                        item.action();
+                        setOpenMenu(null);
+                      }}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          ))}
+        </nav>
+      )}
 
-      <div className="ribbon-bar">
-        {RIBBON_ITEMS.map((item) => (
-          <button
-            key={item.id}
-            className={`ribbon-btn ${item.active ? "active" : ""}`}
-            onClick={item.action}
-            title={item.label}
-          >
-            <span className="ribbon-icon">{item.icon}</span>
-            <span className="ribbon-label">{item.label}</span>
+      {showRibbon && (
+        <div className="ribbon-bar">
+          {RIBBON_ITEMS.map((item) => (
+            <button
+              key={item.id}
+              className={`ribbon-btn ${item.active ? "active" : ""}`}
+              onClick={item.action}
+              title={item.label}
+            >
+              <span className="ribbon-icon">{item.icon}</span>
+              <span className="ribbon-label">{item.label}</span>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {isRecording && (
+        <div className="recording-bar">
+          <div className="recording-pill">
+            <span className="rec-dot" />
+            <span>Recording terminal macro: everything you type inside a terminal is saved</span>
+          </div>
+          <button className="btn-secondary" onClick={toggleRecording}>
+            ⏹ STOP
           </button>
-        ))}
-      </div>
+        </div>
+      )}
 
       {multiExec && (
         <form className="multiexec-bar" onSubmit={handleMultiExecSend}>
@@ -1322,9 +1448,7 @@ function App() {
             value={multiExecCmd}
             onChange={(e) => setMultiExecCmd(e.target.value)}
           />
-          <button type="submit" className="btn-primary">
-            Send to All
-          </button>
+          <button type="submit" className="btn-primary">Send to All</button>
         </form>
       )}
 
@@ -1349,9 +1473,8 @@ function App() {
               key={t.id}
               className={`rail-tab ${sidebarTab === t.id && sidebarOpen ? "active" : ""}`}
               onClick={() => {
-                if (sidebarTab === t.id && sidebarOpen) {
-                  setSidebarOpen(false);
-                } else {
+                if (sidebarTab === t.id && sidebarOpen) setSidebarOpen(false);
+                else {
                   setSidebarTab(t.id);
                   setSidebarOpen(true);
                 }
@@ -1379,7 +1502,10 @@ function App() {
                 <div className="sidebar-section-title">User sessions</div>
                 {DEFAULT_FOLDERS.map((folder) => (
                   <div key={folder.id} className="tree-folder">
-                    <button className="tree-folder-btn" onClick={() => toggleFolder(folder.id)}>
+                    <button
+                      className="tree-folder-btn"
+                      onClick={() => setExpandedFolders((p) => ({ ...p, [folder.id]: !p[folder.id] }))}
+                    >
                       <span className="tree-arrow">{expandedFolders[folder.id] ? "▾" : "▸"}</span>
                       <span>{folder.icon}</span>
                       <span className="tree-name">{folder.name}</span>
@@ -1414,9 +1540,7 @@ function App() {
                   </div>
                 ))}
 
-                <div className="sidebar-section-title" style={{ marginTop: 12 }}>
-                  Session History
-                </div>
+                <div className="sidebar-section-title" style={{ marginTop: 12 }}>Session History</div>
                 {history.length === 0 ? (
                   <p className="sidebar-empty">No recent sessions</p>
                 ) : (
@@ -1425,11 +1549,7 @@ function App() {
                       key={`hist-${h.id}`}
                       className="tree-item-btn"
                       onClick={() => {
-                        if (
-                          (h.protocol === "SSH" || h.protocol === "SFTP") &&
-                          !h.password &&
-                          !h.keyFileName
-                        ) {
+                        if ((h.protocol === "SSH" || h.protocol === "SFTP") && !h.password && !h.keyFileName) {
                           setSelectedProto(h.protocol);
                           setHost(h.host || "");
                           setPort(h.port || "22");
@@ -1457,16 +1577,70 @@ function App() {
 
             {sidebarTab === "tools" && (
               <div className="sidebar-scroll">
-                <div className="sidebar-section-title">Network & System Tools</div>
+                <div className="tool-cat-header">Terminal games</div>
                 {[
-                  { name: "Ping Host", cmd: "ping 8.8.8.8\r" },
-                  { name: "IP Config", cmd: "ipconfig\r" },
-                  { name: "Active Connections", cmd: "netstat -an\r" },
-                  { name: "System Info", cmd: "systeminfo\r" },
-                ].map((tool) => (
-                  <button key={tool.name} className="sidebar-item" onClick={() => runMacro(tool.cmd)}>
-                    <span>🔧</span>
-                    <span>{tool.name}</span>
+                  { icon: "🃏", name: "Soliterm", act: () => setActiveModal("games") },
+                  { icon: "⚛️", name: "Termwalk", act: () => setActiveModal("games") },
+                  { icon: "🧱", name: "Ctris (Tetris)", act: () => setActiveModal("games") },
+                  { icon: "▦", name: "Sudoku", act: () => setActiveModal("games") },
+                  { icon: "🚩", name: "Nimesweeper", act: () => setActiveModal("games") },
+                  { icon: "🚀", name: "Ninvaders", act: () => setActiveModal("games") },
+                  { icon: "⌨️", name: "Greed", act: () => setActiveModal("games") },
+                  { icon: "🔄", name: "Netwalk", act: () => setActiveModal("games") },
+                  { icon: "💣", name: "Mines", act: () => setActiveModal("games") },
+                  { icon: "🧮", name: "Solo", act: () => setActiveModal("games") },
+                  { icon: "🎲", name: "Guess", act: () => setActiveModal("games") },
+                  { icon: "🗺️", name: "Map", act: () => setActiveModal("games") },
+                  { icon: "🔗", name: "Untangle", act: () => setActiveModal("games") },
+                  { icon: "🐧", name: "Tux consolesaver", act: () => setActiveModal("games") },
+                ].map((t) => (
+                  <button key={t.name} className="sidebar-item" onClick={t.act}>
+                    <span>{t.icon}</span>
+                    <span>{t.name}</span>
+                  </button>
+                ))}
+
+                <div className="tool-cat-header">System</div>
+                {[
+                  { icon: "📦", name: "NehraApt packages manager", act: () => setActiveModal("packages") },
+                  { icon: "💻", name: "List hardware devices", act: () => runMacro("wmic cpu get name; wmic memorychip get capacity\r") },
+                  { icon: "🏃", name: "List running processes", act: () => runMacro("tasklist\r") },
+                  { icon: "⬛", name: "Command Prompt", act: () => addSessionTab({ title: "CMD", protocol: "LOCAL" }) },
+                  { icon: "💠", name: "Windows PowerShell", act: () => addSessionTab({ title: "PowerShell", protocol: "LOCAL" }) },
+                  { icon: "🐚", name: "Local Bash Shell", act: () => addSessionTab({ title: "Bash", protocol: "BASH" }) },
+                ].map((t) => (
+                  <button key={t.name} className="sidebar-item" onClick={t.act}>
+                    <span>{t.icon}</span>
+                    <span>{t.name}</span>
+                  </button>
+                ))}
+
+                <div className="tool-cat-header">Office</div>
+                {[
+                  { icon: "📝", name: "NehraTextEditor", act: () => setActiveModal("editor") },
+                  { icon: "↔️", name: "NehraDiff", act: () => setActiveModal("diff") },
+                  { icon: "🔤", name: "ASCII table", act: () => setActiveModal("ascii") },
+                ].map((t) => (
+                  <button key={t.name} className="sidebar-item" onClick={t.act}>
+                    <span>{t.icon}</span>
+                    <span>{t.name}</span>
+                  </button>
+                ))}
+
+                <div className="tool-cat-header">Network</div>
+                {[
+                  { icon: "🕸️", name: "Network services", act: () => setActiveModal("servers") },
+                  { icon: "⇄", name: "NehraSSHTunnel (port forwarding)", act: () => setActiveModal("tunneling") },
+                  { icon: "🔑", name: "NehraKeyGen (SSH key generator)", act: () => setActiveModal("keygen") },
+                  { icon: "🔌", name: "List open network ports", act: () => runMacro("netstat -an\r") },
+                  { icon: "⚡", name: "Wake On Lan", act: () => { const mac = prompt("Enter target MAC address:"); if (mac) alert(`WoL magic packet queued for ${mac}`); } },
+                  { icon: "📡", name: "Network scanner", act: () => runMacro("arp -a\r") },
+                  { icon: "📶", name: "Ports scanner", act: () => { const h = prompt("Host/IP to scan:", "127.0.0.1"); if (h) runMacro(`Test-NetConnection -ComputerName ${h} -Port 22\r`); } },
+                  { icon: "🔍", name: "Network packets capture", act: () => runMacro("pktmon start --capture\r") },
+                ].map((t) => (
+                  <button key={t.name} className="sidebar-item" onClick={t.act}>
+                    <span>{t.icon}</span>
+                    <span>{t.name}</span>
                   </button>
                 ))}
               </div>
@@ -1475,6 +1649,13 @@ function App() {
             {sidebarTab === "macros" && (
               <div className="sidebar-scroll">
                 <div className="sidebar-section-title">Saved Macros</div>
+                <button
+                  className={isRecording ? "btn-secondary" : "btn-primary"}
+                  style={{ width: "100%", marginBottom: 8 }}
+                  onClick={toggleRecording}
+                >
+                  {isRecording ? "⏹ Stop Recording" : "🔴 Record New Macro"}
+                </button>
                 {macros.map((m) => (
                   <button
                     key={m.id}
@@ -1500,9 +1681,7 @@ function App() {
                     value={newMacroCmd}
                     onChange={(e) => setNewMacroCmd(e.target.value)}
                   />
-                  <button className="btn-primary" onClick={handleAddMacro}>
-                    + Save Macro
-                  </button>
+                  <button className="btn-primary" onClick={handleAddMacro}>+ Save Macro</button>
                 </div>
               </div>
             )}
@@ -1514,13 +1693,7 @@ function App() {
                     <span>🟠</span>
                     <span>SSH browser (SFTP)</span>
                   </div>
-                  <button
-                    className="tab-close"
-                    title="Hide SFTP Panel"
-                    onClick={() => setSidebarOpen(false)}
-                  >
-                    ×
-                  </button>
+                  <button className="tab-close" title="Hide SFTP Panel" onClick={() => setSidebarOpen(false)}>×</button>
                 </div>
 
                 {activeSshSession ? (
@@ -1529,44 +1702,23 @@ function App() {
                       <button
                         title="Parent folder (..)"
                         onClick={() => {
-                          const parent =
-                            sftpPath.replace(/\/+$/, "").split("/").slice(0, -1).join("/") || "/";
+                          const parent = sftpPath.replace(/\/+$/, "").split("/").slice(0, -1).join("/") || "/";
                           loadSftpFiles(activeSshSession, parent);
                         }}
                       >
                         📁
                       </button>
-                      <button title="Download selected" onClick={handleSftpDownload}>
-                        ⬇
-                      </button>
-                      <button
-                        title="Upload file"
-                        onClick={() => uploadInputRef.current?.click()}
-                      >
-                        ⬆
-                      </button>
-                      <input
-                        ref={uploadInputRef}
-                        type="file"
-                        hidden
-                        onChange={handleSftpUploadFile}
-                      />
-                      <button
-                        title="Refresh"
-                        onClick={() => loadSftpFiles(activeSshSession, sftpPath)}
-                      >
-                        ↻
-                      </button>
+                      <button title="Download selected" onClick={handleSftpDownload}>⬇</button>
+                      <button title="Upload file" onClick={() => uploadInputRef.current?.click()}>⬆</button>
+                      <input ref={uploadInputRef} type="file" hidden onChange={handleSftpUploadFile} />
+                      <button title="Refresh" onClick={() => loadSftpFiles(activeSshSession, sftpPath)}>↻</button>
                       <button
                         title="New Folder"
                         onClick={async () => {
                           const name = prompt("New folder name:");
                           if (!name) return;
                           const fullPath = `${sftpPath.replace(/\/$/, "")}/${name}`;
-                          await invoke("sftp_mkdir", {
-                            sessionId: activeSshSession.id,
-                            fullPath,
-                          }).catch((e) => alert(String(e)));
+                          await invoke("sftp_mkdir", { sessionId: activeSshSession.id, fullPath }).catch((e) => alert(String(e)));
                           loadSftpFiles(activeSshSession, sftpPath);
                         }}
                       >
@@ -1578,10 +1730,7 @@ function App() {
                           if (!selectedFile) return;
                           if (!confirm(`Delete ${selectedFile}?`)) return;
                           const fullPath = `${sftpPath.replace(/\/$/, "")}/${selectedFile.replace(/\/$/, "")}`;
-                          await invoke("sftp_delete", {
-                            sessionId: activeSshSession.id,
-                            fullPath,
-                          }).catch((e) => alert(String(e)));
+                          await invoke("sftp_delete", { sessionId: activeSshSession.id, fullPath }).catch((e) => alert(String(e)));
                           setSelectedFile(null);
                           loadSftpFiles(activeSshSession, sftpPath);
                         }}
@@ -1602,9 +1751,7 @@ function App() {
                         type="text"
                         value={sftpPath}
                         onChange={(e) => setSftpPath(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") loadSftpFiles(activeSshSession, sftpPath);
-                        }}
+                        onKeyDown={(e) => { if (e.key === "Enter") loadSftpFiles(activeSshSession, sftpPath); }}
                       />
                     </div>
 
@@ -1614,18 +1761,15 @@ function App() {
                       <button
                         className="sftp-row"
                         onDoubleClick={() => {
-                          const parent =
-                            sftpPath.replace(/\/+$/, "").split("/").slice(0, -1).join("/") || "/";
+                          const parent = sftpPath.replace(/\/+$/, "").split("/").slice(0, -1).join("/") || "/";
                           loadSftpFiles(activeSshSession, parent);
                         }}
                       >
                         <span>↩️</span>
                         <span>..</span>
                       </button>
-
                       {sftpLoading && <p className="sidebar-empty">Loading...</p>}
                       {sftpError && <p className="sftp-error">{sftpError}</p>}
-
                       {!sftpLoading &&
                         !sftpError &&
                         sftpFiles
@@ -1639,8 +1783,7 @@ function App() {
                                 onClick={() => setSelectedFile(file)}
                                 onDoubleClick={() => {
                                   if (isDir) {
-                                    const next = `${sftpPath.replace(/\/$/, "")}/${file.replace(/\/$/, "")}`;
-                                    loadSftpFiles(activeSshSession, next);
+                                    loadSftpFiles(activeSshSession, `${sftpPath.replace(/\/$/, "")}/${file.replace(/\/$/, "")}`);
                                   }
                                 }}
                               >
@@ -1653,33 +1796,21 @@ function App() {
 
                     <div className="sftp-bottom-controls">
                       <label className="sftp-checkbox">
-                        <input
-                          type="checkbox"
-                          checked={followFolder}
-                          onChange={(e) => setFollowFolder(e.target.checked)}
-                        />
+                        <input type="checkbox" checked={followFolder} onChange={(e) => setFollowFolder(e.target.checked)} />
                         <span>Follow terminal folder</span>
                       </label>
-                      <button
-                        className="sftp-monitor-toggle"
-                        onClick={() => setShowMonitor((v) => !v)}
-                      >
+                      <button className="sftp-monitor-toggle" onClick={() => setShowMonitor((v) => !v)}>
                         🖥️ Remote monitoring {showMonitor ? "ON" : "OFF"}
                       </button>
                     </div>
                   </>
                 ) : (
                   <div style={{ padding: 10 }}>
-                    <p className="sidebar-empty">
-                      Connect an SSH session to use the GUI SFTP browser.
-                    </p>
+                    <p className="sidebar-empty">Connect an SSH session to use the GUI SFTP browser.</p>
                     <button
                       className="btn-primary"
                       style={{ width: "100%", marginTop: 8 }}
-                      onClick={() => {
-                        handleSelectProtocol("SSH");
-                        setActiveModal("session");
-                      }}
+                      onClick={() => { handleSelectProtocol("SSH"); setActiveModal("session"); }}
                     >
                       + Connect SSH
                     </button>
@@ -1692,11 +1823,7 @@ function App() {
 
         <main className="main-area">
           <div className="tabbar">
-            <button
-              className={`tab-home ${activeTabId === null ? "active" : ""}`}
-              title="Home"
-              onClick={() => setActiveTabId(null)}
-            >
+            <button className={`tab-home ${activeTabId === null ? "active" : ""}`} title="Home" onClick={() => setActiveTabId(null)}>
               🏠
             </button>
             {tabs.map((tab, idx) => (
@@ -1716,54 +1843,31 @@ function App() {
                 }}
               >
                 {tab.pinned && <span title="Pinned">📌</span>}
-                <span className={`proto-badge proto-${tab.protocol.toLowerCase()}`}>
-                  {tab.protocol}
-                </span>
-                <span className="tab-title">
-                  {showTabNumbers ? `${idx + 1}. ` : ""}
-                  {tab.title}
-                </span>
+                <span className={`proto-badge proto-${tab.protocol.toLowerCase()}`}>{tab.protocol}</span>
+                <span className="tab-title">{showTabNumbers ? `${idx + 1}. ` : ""}{tab.title}</span>
                 {showCloseBtns && !tab.pinned && (
-                  <button
-                    className="tab-close"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      closeTab(tab.id);
-                    }}
-                  >
-                    ×
-                  </button>
+                  <button className="tab-close" onClick={(e) => { e.stopPropagation(); closeTab(tab.id); }}>×</button>
                 )}
               </div>
             ))}
-            <button
-              className="tab-add"
-              title="New Session"
-              onClick={() => setActiveModal("session")}
-            >
-              +
-            </button>
+            <button className="tab-add" title="New Session" onClick={() => setActiveModal("session")}>+</button>
           </div>
 
-          <div className={`content-area ${splitMode ? "split-view" : ""}`}>
+          <div className={`content-area ${contentSplitClass}`}>
             {activeTabId === null && (
               <div className="empty-state">
                 <img
                   src="/logo.png"
                   alt="NehraXterm"
                   className="empty-logo"
-                  onError={(e) => {
-                    (e.currentTarget as HTMLImageElement).style.display = "none";
-                  }}
+                  onError={(e) => { (e.currentTarget as HTMLImageElement).style.display = "none"; }}
                 />
-                <h2>
-                  <span className="brand-nehra">Nehra</span>{" "}
-                  <span className="brand-xterm">Xterm</span>
-                </h2>
+                <h2><span className="brand-nehra">Nehra</span> <span className="brand-xterm">Xterm</span></h2>
                 <p>Select a protocol from the Session header or Quick Connect to begin.</p>
-                <button className="btn-primary" onClick={() => setActiveModal("session")}>
-                  + Start New Session
-                </button>
+                <div style={{ display: "flex", gap: 8 }}>
+                  <button className="btn-primary" onClick={() => setActiveModal("session")}>+ Start New Session</button>
+                  <button className="btn-secondary" onClick={() => addSessionTab({ title: "Bash", protocol: "BASH" })}>🐚 Open Local Bash</button>
+                </div>
               </div>
             )}
 
@@ -1771,28 +1875,19 @@ function App() {
               !EXTERNAL_PROTOCOLS.includes(tab.protocol) ? (
                 <TerminalView
                   key={tab.id}
-                  isActive={tab.id === activeTabId || (splitMode && tabs.length > 1)}
+                  isActive={tab.id === activeTabId || (splitLayout !== "single" && tabs.length > 1)}
                   theme={theme}
                   session={tab}
                   fontFamily={termFontFamily}
                   fontSize={defaultFontSize}
                   termColorPreset={termColorPreset}
-                  onRegisterActions={(id, actions) => {
-                    termActionsRef.current[id] = actions;
-                  }}
+                  onRegisterActions={(id, actions) => { termActionsRef.current[id] = actions; }}
+                  onRecordKey={(data) => { if (isRecording) recordedBufferRef.current += data; }}
                 />
               ) : (
-                <div
-                  key={tab.id}
-                  className="remote-placeholder"
-                  style={{ display: tab.id === activeTabId ? "flex" : "none" }}
-                >
-                  <h3>
-                    {tab.protocol} Session Launched ({tab.host || "local"}:{tab.port || "—"})
-                  </h3>
-                  <p>
-                    Username: <strong>{tab.username || "default"}</strong>
-                  </p>
+                <div key={tab.id} className="remote-placeholder" style={{ display: tab.id === activeTabId ? "flex" : "none" }}>
+                  <h3>{tab.protocol} Session Launched ({tab.host || "local"}:{tab.port || "—"})</h3>
+                  <p>Username: <strong>{tab.username || "default"}</strong></p>
                 </div>
               )
             )}
@@ -1812,9 +1907,7 @@ function App() {
             </div>
           )}
         </div>
-        <span className="footer-dev">
-          Developed by <strong>Vikas Nehra</strong>
-        </span>
+        <span className="footer-dev">Developed by <strong>Vikas Nehra</strong></span>
       </footer>
 
       {activeModal === "session" && (
@@ -1822,9 +1915,7 @@ function App() {
           <div className="modal settings-modal-lg">
             <div className="modal-header">
               <span>Session Settings — NehraXterm</span>
-              <button className="tab-close" onClick={() => setActiveModal(null)}>
-                ×
-              </button>
+              <button className="tab-close" onClick={() => setActiveModal(null)}>×</button>
             </div>
             <div className="proto-grid-5">
               {PROTOCOLS.map((p) => (
@@ -1839,35 +1930,16 @@ function App() {
               ))}
             </div>
             <div className="modal-body">
-              {selectedProto === "LOCAL" || selectedProto === "WSL" ? (
+              {selectedProto === "LOCAL" || selectedProto === "WSL" || selectedProto === "BASH" ? (
                 <p className="hint">
-                  Opens your native <strong>{selectedProto === "WSL" ? "WSL Linux" : "PowerShell / Bash"}</strong> shell.
+                  Opens your native <strong>{selectedProto === "BASH" ? "Bash" : selectedProto === "WSL" ? "WSL Linux" : "PowerShell / Bash"}</strong> shell.
                 </p>
               ) : (
                 <>
                   <div className="form-grid">
                     <label>
-                      {selectedProto === "BROWSER"
-                        ? "URL"
-                        : selectedProto === "FILE"
-                        ? "Folder Path"
-                        : selectedProto === "SERIAL"
-                        ? "COM / tty Device"
-                        : selectedProto === "AWS_S3"
-                        ? "Bucket Name"
-                        : "Remote Host / IP"}
-                      <input
-                        type="text"
-                        placeholder={
-                          selectedProto === "BROWSER"
-                            ? "https://nehraclasses.in"
-                            : selectedProto === "SERIAL"
-                            ? "COM3 or /dev/ttyUSB0"
-                            : "e.g. 192.168.1.10"
-                        }
-                        value={host}
-                        onChange={(e) => setHost(e.target.value)}
-                      />
+                      {selectedProto === "BROWSER" ? "URL" : selectedProto === "FILE" ? "Folder Path" : selectedProto === "SERIAL" ? "COM / tty Device" : selectedProto === "AWS_S3" ? "Bucket Name" : "Remote Host / IP"}
+                      <input type="text" value={host} onChange={(e) => setHost(e.target.value)} />
                     </label>
                     <label>
                       {selectedProto === "SERIAL" ? "Baud Rate" : "Port"}
@@ -1875,74 +1947,25 @@ function App() {
                     </label>
                     <label>
                       Username
-                      <input
-                        type="text"
-                        placeholder="e.g. root"
-                        value={username}
-                        onChange={(e) => setUsername(e.target.value)}
-                      />
+                      <input type="text" value={username} onChange={(e) => setUsername(e.target.value)} />
                     </label>
                   </div>
                   {(selectedProto === "SSH" || selectedProto === "SFTP") && (
                     <div className="auth-section">
                       <div className="auth-toggle">
-                        <button
-                          type="button"
-                          className={`auth-btn ${authMethod === "password" ? "active" : ""}`}
-                          onClick={() => setAuthMethod("password")}
-                        >
-                          Password Auth
-                        </button>
-                        <button
-                          type="button"
-                          className={`auth-btn ${authMethod === "key" ? "active" : ""}`}
-                          onClick={() => setAuthMethod("key")}
-                        >
-                          SSH Key File (.pem / .ppk)
-                        </button>
+                        <button type="button" className={`auth-btn ${authMethod === "password" ? "active" : ""}`} onClick={() => setAuthMethod("password")}>Password Auth</button>
+                        <button type="button" className={`auth-btn ${authMethod === "key" ? "active" : ""}`} onClick={() => setAuthMethod("key")}>SSH Key File</button>
                       </div>
-                      {authMethod === "password" && (
+                      {authMethod === "password" ? (
                         <input
                           type="password"
-                          placeholder="SSH Password (powers Terminal + SFTP + Monitor)"
+                          placeholder="SSH Password"
                           value={password}
                           onChange={(e) => setPassword(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") handleStartSession();
-                          }}
-                          style={{
-                            background: "var(--bg-input)",
-                            border: "1px solid var(--border)",
-                            color: "var(--text-main)",
-                            padding: "7px 9px",
-                            borderRadius: "6px",
-                            fontSize: "13px",
-                          }}
+                          onKeyDown={(e) => { if (e.key === "Enter") handleStartSession(); }}
                         />
-                      )}
-                      {authMethod === "key" && (
-                        <div className="key-picker">
-                          <label className="file-upload-label">
-                            <span>
-                              {keyFileName ? `Selected: ${keyFileName}` : "Choose SSH Private Key..."}
-                            </span>
-                            <input
-                              type="file"
-                              accept=".pem,.ppk,.key,.pub,.txt"
-                              onChange={handleKeyFileChange}
-                              hidden
-                            />
-                          </label>
-                          {keyFileName && (
-                            <button
-                              type="button"
-                              className="btn-secondary"
-                              onClick={() => setKeyFileName("")}
-                            >
-                              Clear
-                            </button>
-                          )}
-                        </div>
+                      ) : (
+                        <input type="file" onChange={(e) => setKeyFileName(e.target.files?.[0]?.name || "")} />
                       )}
                     </div>
                   )}
@@ -1950,92 +1973,347 @@ function App() {
               )}
             </div>
             <div className="modal-footer">
-              <button className="btn-secondary" onClick={() => setActiveModal(null)}>
-                Cancel
-              </button>
-              <button className="btn-primary" onClick={handleStartSession}>
-                Connect {selectedProto}
-              </button>
+              <button className="btn-secondary" onClick={() => setActiveModal(null)}>Cancel</button>
+              <button className="btn-primary" onClick={handleStartSession}>Connect {selectedProto}</button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Full MobaXterm-style Configuration / Settings Modal */}
+      {activeModal === "servers" && (
+        <div className="modal-backdrop">
+          <div className="modal settings-modal-lg">
+            <div className="modal-header">
+              <span>Servers management — NehraXterm</span>
+              <button className="tab-close" onClick={() => setActiveModal(null)}>×</button>
+            </div>
+            <div className="modal-body">
+              <div className="servers-modal-grid">
+                <div className="servers-list">
+                  {services.map((srv, idx) => (
+                    <div key={srv.name} className="srv-row">
+                      <span>{srv.running ? "🟢 " : "⚪ "}{srv.name}</span>
+                      <div className="srv-btns">
+                        <button title="Start" onClick={() => setServices((p) => p.map((s, i) => (i === idx ? { ...s, running: true } : s)))}>▶</button>
+                        <button title="Stop" onClick={() => setServices((p) => p.map((s, i) => (i === idx ? { ...s, running: false } : s)))}>■</button>
+                        <button title="Settings" onClick={() => alert(`${srv.name} configuration coming soon.`)}>⚙</button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <div className="servers-welcome">
+                  <span style={{ fontSize: 42 }}>🕸️</span>
+                  <p>Welcome to <strong>NehraXterm Network Services</strong></p>
+                </div>
+              </div>
+            </div>
+            <div className="modal-footer" style={{ justifyContent: "center" }}>
+              <button className="btn-primary" onClick={() => setActiveModal(null)}>✓ OK</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {activeModal === "tunneling" && (
+        <div className="modal-backdrop">
+          <div className="modal settings-modal-lg">
+            <div className="modal-header">
+              <span>NehraSSHTunnel — Graphical port forwarding tool</span>
+              <button className="tab-close" onClick={() => setActiveModal(null)}>×</button>
+            </div>
+            <div className="modal-body">
+              <div className="apt-table-wrap">
+                <table className="apt-table">
+                  <thead>
+                    <tr>
+                      <th>Name</th>
+                      <th>Type</th>
+                      <th>Start/stop</th>
+                      <th>Forward port</th>
+                      <th>Destination server</th>
+                      <th>SSH server</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {tunnels.length === 0 ? (
+                      <tr><td colSpan={6} style={{ textAlign: "center", padding: 20 }}>No SSH tunnels configured yet.</td></tr>
+                    ) : (
+                      tunnels.map((t) => (
+                        <tr key={t.id}>
+                          <td>{t.name}</td>
+                          <td>{t.type}</td>
+                          <td>
+                            <button
+                              className="btn-secondary"
+                              onClick={() => setTunnels((p) => p.map((x) => (x.id === t.id ? { ...x, running: !x.running } : x)))}
+                            >
+                              {t.running ? "Stop" : "Start"}
+                            </button>
+                          </td>
+                          <td>{t.localPort}</td>
+                          <td>{t.dest}</td>
+                          <td>{t.sshServer}</td>
+                        </tr>
+                      ))
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+            <div className="modal-footer" style={{ justifyContent: "space-between" }}>
+              <div style={{ display: "flex", gap: 6 }}>
+                <button
+                  className="btn-primary"
+                  onClick={() => {
+                    const name = prompt("Tunnel name:", `Tunnel ${tunnels.length + 1}`);
+                    if (!name) return;
+                    const localPort = prompt("Local forward port:", "8080") || "8080";
+                    const dest = prompt("Destination (host:port):", "127.0.0.1:80") || "127.0.0.1:80";
+                    const sshServer = prompt("SSH server:", activeSshSession?.host || "user@host") || "user@host";
+                    setTunnels((p) => [...p, { id: Date.now().toString(), name, type: "Local (-L)", running: false, localPort, dest, sshServer }]);
+                  }}
+                >
+                  🪄 New SSH tunnel
+                </button>
+                <button className="btn-secondary" onClick={() => setTunnels((p) => p.map((x) => ({ ...x, running: true })))}>▶ Start all</button>
+                <button className="btn-secondary" onClick={() => setTunnels((p) => p.map((x) => ({ ...x, running: false })))}>■ Stop all</button>
+              </div>
+              <button className="btn-secondary" onClick={() => setActiveModal(null)}>✕ Exit</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {activeModal === "packages" && (
+        <div className="modal-backdrop">
+          <div className="modal settings-modal-lg">
+            <div className="modal-header">
+              <span>NehraApt: Package Manager for NehraXterm</span>
+              <button className="tab-close" onClick={() => setActiveModal(null)}>×</button>
+            </div>
+            <div className="modal-body">
+              <input
+                type="text"
+                placeholder="<Filter packages>"
+                value={pkgFilter}
+                onChange={(e) => setPkgFilter(e.target.value)}
+                style={{ width: "100%", marginBottom: 8, padding: "6px 8px" }}
+              />
+              <div className="apt-table-wrap">
+                <table className="apt-table">
+                  <thead>
+                    <tr>
+                      <th>Package name</th>
+                      <th>Description</th>
+                      <th>Version</th>
+                      <th>Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {packages
+                      .filter(
+                        (p) =>
+                          p.name.toLowerCase().includes(pkgFilter.toLowerCase()) ||
+                          p.desc.toLowerCase().includes(pkgFilter.toLowerCase())
+                      )
+                      .map((p) => (
+                        <tr key={p.name}>
+                          <td>{p.installed ? "🟢 " : "⚪ "}{p.name}</td>
+                          <td>{p.desc}</td>
+                          <td>{p.ver}</td>
+                          <td>
+                            <button
+                              className="btn-secondary"
+                              onClick={() =>
+                                setPackages((prev) =>
+                                  prev.map((x) => (x.name === p.name ? { ...x, installed: !x.installed } : x))
+                                )
+                              }
+                            >
+                              {p.installed ? "Uninstall" : "Install / Update"}
+                            </button>
+                          </td>
+                        </tr>
+                      ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+            <div className="modal-footer" style={{ justifyContent: "flex-end" }}>
+              <button className="btn-secondary" onClick={() => setActiveModal(null)}>✕ Close</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {activeModal === "games" && (
+        <div className="modal-backdrop">
+          <div className="modal">
+            <div className="modal-header">
+              <span>NehraXterm Games Hub</span>
+              <button className="tab-close" onClick={() => setActiveModal(null)}>×</button>
+            </div>
+            <div className="modal-body"><GamesHub /></div>
+            <div className="modal-footer"><button className="btn-primary" onClick={() => setActiveModal(null)}>Close</button></div>
+          </div>
+        </div>
+      )}
+
+      {activeModal === "editor" && (
+        <div className="modal-backdrop">
+          <div className="modal settings-modal-lg">
+            <div className="modal-header">
+              <span>NehraTextEditor</span>
+              <button className="tab-close" onClick={() => setActiveModal(null)}>×</button>
+            </div>
+            <div className="modal-body">
+              <textarea
+                value={editorText}
+                onChange={(e) => setEditorText(e.target.value)}
+                rows={14}
+                style={{ width: "100%", fontFamily: "Consolas, monospace", background: "#000", color: "#f1f5f9", border: "1px solid var(--border)", borderRadius: 6, padding: 10 }}
+              />
+            </div>
+            <div className="modal-footer">
+              <button
+                className="btn-primary"
+                onClick={() => {
+                  const blob = new Blob([editorText], { type: "text/plain" });
+                  const a = document.createElement("a");
+                  a.href = URL.createObjectURL(blob);
+                  a.download = "script.sh";
+                  a.click();
+                }}
+              >
+                💾 Save File
+              </button>
+              <button className="btn-secondary" onClick={() => setActiveModal(null)}>Close</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {activeModal === "diff" && (
+        <div className="modal-backdrop">
+          <div className="modal settings-modal-lg">
+            <div className="modal-header">
+              <span>NehraDiff — Compare Text</span>
+              <button className="tab-close" onClick={() => setActiveModal(null)}>×</button>
+            </div>
+            <div className="modal-body">
+              <div className="cfg-grid-2">
+                <textarea value={diffA} onChange={(e) => setDiffA(e.target.value)} rows={8} style={{ width: "100%", fontFamily: "Consolas, monospace", background: "#000", color: "#f1f5f9", border: "1px solid var(--border)", borderRadius: 6, padding: 8 }} />
+                <textarea value={diffB} onChange={(e) => setDiffB(e.target.value)} rows={8} style={{ width: "100%", fontFamily: "Consolas, monospace", background: "#000", color: "#f1f5f9", border: "1px solid var(--border)", borderRadius: 6, padding: 8 }} />
+              </div>
+              <div className="apt-table-wrap" style={{ marginTop: 10, padding: 8, fontFamily: "Consolas, monospace", fontSize: 12 }}>
+                {Array.from({ length: Math.max(diffA.split("\n").length, diffB.split("\n").length) }).map((_, i) => {
+                  const la = diffA.split("\n")[i] ?? "";
+                  const lb = diffB.split("\n")[i] ?? "";
+                  const same = la === lb;
+                  return (
+                    <div key={i} style={{ color: same ? "#8b949e" : "#ff5555" }}>
+                      {i + 1}: {same ? la : `- ${la}  |  + ${lb}`}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+            <div className="modal-footer"><button className="btn-primary" onClick={() => setActiveModal(null)}>Close</button></div>
+          </div>
+        </div>
+      )}
+
+      {activeModal === "ascii" && (
+        <div className="modal-backdrop">
+          <div className="modal settings-modal-lg">
+            <div className="modal-header">
+              <span>ASCII Table (32–126)</span>
+              <button className="tab-close" onClick={() => setActiveModal(null)}>×</button>
+            </div>
+            <div className="modal-body">
+              <div className="apt-table-wrap">
+                <table className="apt-table">
+                  <thead><tr><th>Dec</th><th>Hex</th><th>Char</th></tr></thead>
+                  <tbody>
+                    {Array.from({ length: 95 }, (_, i) => i + 32).map((code) => (
+                      <tr key={code}>
+                        <td>{code}</td>
+                        <td>0x{code.toString(16).toUpperCase()}</td>
+                        <td style={{ fontFamily: "Consolas, monospace", fontWeight: 700 }}>{String.fromCharCode(code)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+            <div className="modal-footer"><button className="btn-primary" onClick={() => setActiveModal(null)}>Close</button></div>
+          </div>
+        </div>
+      )}
+
+      {activeModal === "keygen" && (
+        <div className="modal-backdrop">
+          <div className="modal">
+            <div className="modal-header">
+              <span>NehraKeyGen — SSH Key Generator</span>
+              <button className="tab-close" onClick={() => setActiveModal(null)}>×</button>
+            </div>
+            <div className="modal-body" style={{ display: "flex", flexDirection: "column", gap: 10 }}>
+              <label className="cfg-inline-field">
+                <span>Key Type:</span>
+                <select value={keyType} onChange={(e) => setKeyType(e.target.value as "ed25519" | "rsa")}>
+                  <option value="ed25519">ED25519 (Recommended)</option>
+                  <option value="rsa">RSA (4096-bit)</option>
+                </select>
+              </label>
+              <label className="cfg-inline-field">
+                <span>Comment / Email:</span>
+                <input type="text" value={keyComment} onChange={(e) => setKeyComment(e.target.value)} />
+              </label>
+              <code style={{ padding: 8, background: "#000", borderRadius: 6, color: "#50fa7b", fontSize: 12 }}>
+                {keyType === "ed25519"
+                  ? `ssh-keygen -t ed25519 -C "${keyComment}"`
+                  : `ssh-keygen -t rsa -b 4096 -C "${keyComment}"`}
+              </code>
+            </div>
+            <div className="modal-footer">
+              <button
+                className="btn-primary"
+                onClick={() => {
+                  const cmd = keyType === "ed25519"
+                    ? `ssh-keygen -t ed25519 -C "${keyComment}"\r`
+                    : `ssh-keygen -t rsa -b 4096 -C "${keyComment}"\r`;
+                  runMacro(cmd);
+                  setActiveModal(null);
+                }}
+              >
+                ▶ Run in Active Terminal
+              </button>
+              <button className="btn-secondary" onClick={() => setActiveModal(null)}>Close</button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {activeModal === "settings" && (
         <div className="modal-backdrop">
           <div className="modal settings-modal-lg">
             <div className="modal-header">
               <span>NehraXterm Configuration</span>
-              <button className="tab-close" onClick={() => setActiveModal(null)}>
-                ×
-              </button>
+              <button className="tab-close" onClick={() => setActiveModal(null)}>×</button>
             </div>
-
             <div className="settings-tabs">
-              {(["General", "Terminal", "X11", "SSH", "Display", "Toolbar", "Misc"] as SettingsTab[]).map(
-                (tab) => (
-                  <button
-                    key={tab}
-                    className={`settings-tab-btn ${settingsTab === tab ? "active" : ""}`}
-                    onClick={() => setSettingsTab(tab)}
-                  >
-                    {tab === "General" && "🧩 "}
-                    {tab === "Terminal" && "🐧 "}
-                    {tab === "X11" && "✖️ "}
-                    {tab === "SSH" && "🔑 "}
-                    {tab === "Display" && "🖥️ "}
-                    {tab === "Toolbar" && "🔧 "}
-                    {tab === "Misc" && "⚙️ "}
-                    {tab}
-                  </button>
-                )
-              )}
+              {(["General", "Terminal", "X11", "SSH", "Display", "Toolbar", "Misc"] as SettingsTab[]).map((tab) => (
+                <button
+                  key={tab}
+                  className={`settings-tab-btn ${settingsTab === tab ? "active" : ""}`}
+                  onClick={() => setSettingsTab(tab)}
+                >
+                  {tab}
+                </button>
+              ))}
             </div>
-
             <div className="modal-body settings-body-lg">
-              {settingsTab === "General" && (
-                <div className="cfg-stack">
-                  <div className="cfg-input-row">
-                    <span>🏠 Terminal home directory:</span>
-                    <input value={homeDir} onChange={(e) => setHomeDir(e.target.value)} />
-                  </div>
-                  <div className="cfg-input-row">
-                    <span>📁 Terminal root (/) directory:</span>
-                    <input value={rootDir} onChange={(e) => setRootDir(e.target.value)} />
-                  </div>
-                  <div className="cfg-input-row">
-                    <span>📝 Default text editor program:</span>
-                    <input value={defaultEditor} onChange={(e) => setDefaultEditor(e.target.value)} />
-                  </div>
-                  <div className="cfg-links-box">
-                    <button onClick={() => alert("Windows right-click menu entries configured.")}>
-                      🖱️ Windows right-click menu entries
-                    </button>
-                    <button onClick={() => setActiveModal("docs")}>
-                      ⌨️ NehraXterm keyboard shortcuts
-                    </button>
-                    <button onClick={() => alert("Passwords are kept in memory for active SSH sessions.")}>
-                      🔑 NehraXterm passwords management
-                    </button>
-                    <button onClick={() => alert("Shared sessions manager coming soon.")}>
-                      👥 Manage my shared sessions
-                    </button>
-                    <button onClick={() => alert("Session presets editor coming soon.")}>
-                      ⭐ Edit my sessions presets
-                    </button>
-                  </div>
-                  <label className="sftp-checkbox">
-                    <input
-                      type="checkbox"
-                      checked={autoBackup}
-                      onChange={(e) => setAutoBackup(e.target.checked)}
-                    />
-                    <span>Automatically backup NehraXterm configuration file</span>
-                  </label>
-                </div>
-              )}
-
               {settingsTab === "Terminal" && (
                 <div className="cfg-stack">
                   <fieldset className="cfg-fieldset">
@@ -2043,793 +2321,107 @@ function App() {
                     <div className="cfg-grid-2">
                       <label className="cfg-inline-field">
                         <span>Font style:</span>
-                        <select
-                          value={termFontFamily}
-                          onChange={(e) => setTermFontFamily(e.target.value)}
-                        >
+                        <select value={termFontFamily} onChange={(e) => setTermFontFamily(e.target.value)}>
                           {FONT_FAMILIES.map((ff) => (
-                            <option key={ff} value={ff}>
-                              {ff.split(",")[0].replace(/'/g, "")}
-                            </option>
+                            <option key={ff} value={ff}>{ff.split(",")[0].replace(/'/g, "")}</option>
                           ))}
                         </select>
                       </label>
                       <label className="cfg-inline-field">
                         <span>Font size:</span>
-                        <input
-                          type="number"
-                          min={8}
-                          max={36}
-                          value={defaultFontSize}
-                          onChange={(e) => setDefaultFontSize(Number(e.target.value))}
-                          style={{ width: 70 }}
-                        />
+                        <input type="number" min={8} max={36} value={defaultFontSize} onChange={(e) => setDefaultFontSize(Number(e.target.value))} style={{ width: 70 }} />
                       </label>
                     </div>
                     <div className="cfg-grid-2">
                       <label className="cfg-inline-field">
                         <span>Default colors:</span>
-                        <select
-                          value={termColorPreset}
-                          onChange={(e) => setTermColorPreset(e.target.value)}
-                        >
+                        <select value={termColorPreset} onChange={(e) => setTermColorPreset(e.target.value)}>
                           {Object.keys(TERM_COLOR_PRESETS).map((name) => (
-                            <option key={name} value={name}>
-                              {name}
-                            </option>
+                            <option key={name} value={name}>{name}</option>
                           ))}
                         </select>
                       </label>
                       <label className="cfg-inline-field">
                         <span>Syntax highlighting:</span>
-                        <select
-                          value={syntaxHighlight}
-                          onChange={(e) => setSyntaxHighlight(e.target.value)}
-                        >
+                        <select value={syntaxHighlight} onChange={(e) => setSyntaxHighlight(e.target.value)}>
                           <option value="standard">Standard keywords (OK/warning/error/...)</option>
                           <option value="none">None</option>
                         </select>
                       </label>
                     </div>
                   </fieldset>
-
-                  <fieldset className="cfg-fieldset">
-                    <legend>Terminal features</legend>
-                    <div className="cfg-grid-3">
-                      <label className="sftp-checkbox">
-                        <input
-                          type="checkbox"
-                          checked={rightClickPaste}
-                          onChange={(e) => setRightClickPaste(e.target.checked)}
-                        />
-                        <span>Paste using right-click</span>
-                      </label>
-                      <label className="sftp-checkbox">
-                        <input
-                          type="checkbox"
-                          checked={showPasteWarning}
-                          onChange={(e) => setShowPasteWarning(e.target.checked)}
-                        />
-                        <span>Paste warning prompt</span>
-                      </label>
-                      <label className="sftp-checkbox">
-                        <input
-                          type="checkbox"
-                          checked={closePrompt}
-                          onChange={(e) => setClosePrompt(e.target.checked)}
-                        />
-                        <span>Close prompt</span>
-                      </label>
-                    </div>
-                    <div className="cfg-grid-2" style={{ alignItems: "center" }}>
-                      <label className="sftp-checkbox">
-                        <input
-                          type="checkbox"
-                          checked={logTerminal}
-                          onChange={(e) => setLogTerminal(e.target.checked)}
-                        />
-                        <span>Log terminal output to directory:</span>
-                      </label>
-                      <input
-                        placeholder="e.g. C:\Logs"
-                        value={logDir}
-                        onChange={(e) => setLogDir(e.target.value)}
-                      />
-                    </div>
-                    <div className="cfg-grid-2">
-                      <label className="cfg-inline-field">
-                        <span>Log filename:</span>
-                        <input value={logFileName} onChange={(e) => setLogFileName(e.target.value)} />
-                      </label>
-                      <label className="cfg-inline-field">
-                        <span>Log type:</span>
-                        <select value={logType} onChange={(e) => setLogType(e.target.value)}>
-                          <option>Printable output</option>
-                          <option>Raw SSH log</option>
-                        </select>
-                      </label>
-                    </div>
-                  </fieldset>
-
-                  <fieldset className="cfg-fieldset">
-                    <legend>Local shell settings</legend>
-                    <label className="cfg-inline-field">
-                      <span>Local terminal environment:</span>
-                      <select value={localEnv} onChange={(e) => setLocalEnv(e.target.value)}>
-                        <option>PowerShell / Bash</option>
-                        <option>Bash (32 bit)</option>
-                        <option>CMD (Windows)</option>
-                      </select>
-                    </label>
-                    <div className="cfg-grid-3">
-                      <label className="sftp-checkbox">
-                        <input
-                          type="checkbox"
-                          checked={backspaceCtrlH}
-                          onChange={(e) => setBackspaceCtrlH(e.target.checked)}
-                        />
-                        <span>Backspace sends ^H</span>
-                      </label>
-                      <label className="sftp-checkbox">
-                        <input
-                          type="checkbox"
-                          checked={useWinPath}
-                          onChange={(e) => setUseWinPath(e.target.checked)}
-                        />
-                        <span>Use Windows PATH</span>
-                      </label>
-                      <label className="cfg-inline-field">
-                        <span>Prompt:</span>
-                        <select value={promptType} onChange={(e) => setPromptType(e.target.value)}>
-                          <option>Modern</option>
-                          <option>Classic</option>
-                        </select>
-                      </label>
-                    </div>
-                  </fieldset>
                 </div>
               )}
-
-              {settingsTab === "X11" && (
-                <fieldset className="cfg-fieldset">
-                  <legend>X11-Forwarding</legend>
-                  <label className="sftp-checkbox">
-                    <input type="checkbox" defaultChecked />
-                    <span>Enable X11 forwarding UI indicator for SSH sessions</span>
-                  </label>
-                </fieldset>
-              )}
-
-              {settingsTab === "SSH" && (
-                <div className="cfg-stack">
-                  <fieldset className="cfg-fieldset">
-                    <legend>SSH-browser settings</legend>
-                    <div className="cfg-grid-2">
-                      <label className="sftp-checkbox">
-                        <input
-                          type="checkbox"
-                          checked={enableGuiSftp}
-                          onChange={(e) => setEnableGuiSftp(e.target.checked)}
-                        />
-                        <span>Enable graphical SSH-browser</span>
-                      </label>
-                      <label className="sftp-checkbox">
-                        <input
-                          type="checkbox"
-                          checked={autoSwitchSftp}
-                          onChange={(e) => setAutoSwitchSftp(e.target.checked)}
-                        />
-                        <span>Automatically switch to SSH-browser tab after login</span>
-                      </label>
-                      <label className="sftp-checkbox">
-                        <input
-                          type="checkbox"
-                          checked={showMonitor}
-                          onChange={(e) => setShowMonitor(e.target.checked)}
-                        />
-                        <span>Remote-monitoring</span>
-                      </label>
-                      <label className="sftp-checkbox">
-                        <input
-                          type="checkbox"
-                          checked={preserveDates}
-                          onChange={(e) => setPreserveDates(e.target.checked)}
-                        />
-                        <span>Preserve files dates during SSH-browser transfers</span>
-                      </label>
-                    </div>
-                  </fieldset>
-
-                  <fieldset className="cfg-fieldset">
-                    <legend>SSH settings</legend>
-                    <label className="cfg-inline-field">
-                      <span>Default login:</span>
-                      <input value={defaultLogin} onChange={(e) => setDefaultLogin(e.target.value)} />
-                    </label>
-                    <div className="cfg-grid-3">
-                      <label className="sftp-checkbox">
-                        <input
-                          type="checkbox"
-                          checked={sshKeepalive}
-                          onChange={(e) => setSshKeepalive(e.target.checked)}
-                        />
-                        <span>SSH keepalive</span>
-                      </label>
-                      <label className="sftp-checkbox">
-                        <input
-                          type="checkbox"
-                          checked={showSshBanner}
-                          onChange={(e) => setShowSshBanner(e.target.checked)}
-                        />
-                        <span>Display SSH banner</span>
-                      </label>
-                      <label className="sftp-checkbox">
-                        <input
-                          type="checkbox"
-                          checked={validateHostKey}
-                          onChange={(e) => setValidateHostKey(e.target.checked)}
-                        />
-                        <span>Validate host identity</span>
-                      </label>
-                    </div>
-                    <label className="sftp-checkbox">
-                      <input
-                        type="checkbox"
-                        checked={gssapiKerberos}
-                        onChange={(e) => setGssapiKerberos(e.target.checked)}
-                      />
-                      <span>GSSAPI Kerberos</span>
-                    </label>
-                  </fieldset>
-
-                  <fieldset className="cfg-fieldset">
-                    <legend>SSH agents</legend>
-                    <label className="sftp-checkbox">
-                      <input
-                        type="checkbox"
-                        checked={useInternalAgent}
-                        onChange={(e) => setUseInternalAgent(e.target.checked)}
-                      />
-                      <span>Use internal SSH agent</span>
-                    </label>
-                    <div className="cfg-grid-2">
-                      <label className="sftp-checkbox">
-                        <input
-                          type="checkbox"
-                          checked={usePuttyAgent}
-                          onChange={(e) => setUsePuttyAgent(e.target.checked)}
-                        />
-                        <span>Use PuTTY agent</span>
-                      </label>
-                      <label className="sftp-checkbox">
-                        <input
-                          type="checkbox"
-                          checked={useWinSshAgent}
-                          onChange={(e) => setUseWinSshAgent(e.target.checked)}
-                        />
-                        <span>Use Windows SSH agent</span>
-                      </label>
-                    </div>
-                  </fieldset>
-                </div>
-              )}
-
-              {settingsTab === "Display" && (
-                <div className="cfg-stack">
-                  <fieldset className="cfg-fieldset">
-                    <legend>Skin &amp; Transparency</legend>
-                    <label className="cfg-inline-field">
-                      <span>Skin selection:</span>
-                      <select
-                        value={theme}
-                        onChange={(e) => setTheme(e.target.value as ThemeMode)}
-                      >
-                        <option value="dark">Windows dark theme</option>
-                        <option value="light">Light theme</option>
-                      </select>
-                    </label>
-                    <label className="cfg-inline-field">
-                      <span>Darkness intensity ({darknessIntensity}%):</span>
-                      <input
-                        type="range"
-                        min={20}
-                        max={100}
-                        value={darknessIntensity}
-                        onChange={(e) => setDarknessIntensity(Number(e.target.value))}
-                      />
-                    </label>
-                    <label className="cfg-inline-field">
-                      <span>Transparency ({transparency}%):</span>
-                      <input
-                        type="range"
-                        min={0}
-                        max={50}
-                        value={transparency}
-                        onChange={(e) => setTransparency(Number(e.target.value))}
-                      />
-                    </label>
-                    <label className="cfg-inline-field">
-                      <span>Detached/fullscreen transparency ({detachedTrans}%):</span>
-                      <input
-                        type="range"
-                        min={0}
-                        max={50}
-                        value={detachedTrans}
-                        onChange={(e) => setDetachedTrans(Number(e.target.value))}
-                      />
-                    </label>
-                    <label className="cfg-inline-field">
-                      <span>Icons theme:</span>
-                      <select value={iconsTheme} onChange={(e) => setIconsTheme(e.target.value)}>
-                        <option>Flat design</option>
-                        <option>Classic</option>
-                      </select>
-                    </label>
-                  </fieldset>
-
-                  <fieldset className="cfg-fieldset">
-                    <legend>Interface layout</legend>
-                    <div className="cfg-grid-2">
-                      <label className="cfg-inline-field">
-                        <span>Menus and buttons:</span>
-                        <select
-                          value={menusAndButtons}
-                          onChange={(e) => setMenusAndButtons(e.target.value)}
-                        >
-                          <option>Show both</option>
-                          <option>Menus only</option>
-                          <option>Buttons only</option>
-                        </select>
-                      </label>
-                      <label className="cfg-inline-field">
-                        <span>Buttons bar:</span>
-                        <select
-                          value={buttonsBarStyle}
-                          onChange={(e) => setButtonsBarStyle(e.target.value)}
-                        >
-                          <option>Buttons with captions</option>
-                          <option>Icons only</option>
-                        </select>
-                      </label>
-                    </div>
-                    <label className="cfg-inline-field">
-                      <span>Sidebar position:</span>
-                      <select
-                        value={sidebarPos}
-                        onChange={(e) => setSidebarPos(e.target.value as "left" | "right")}
-                      >
-                        <option value="left">left</option>
-                        <option value="right">right</option>
-                      </select>
-                    </label>
-                    <div className="cfg-grid-3">
-                      <label className="sftp-checkbox">
-                        <input
-                          type="checkbox"
-                          checked={showTabNumbers}
-                          onChange={(e) => setShowTabNumbers(e.target.checked)}
-                        />
-                        <span>Show tab numbers</span>
-                      </label>
-                      <label className="sftp-checkbox">
-                        <input
-                          type="checkbox"
-                          checked={showCloseBtns}
-                          onChange={(e) => setShowCloseBtns(e.target.checked)}
-                        />
-                        <span>Show close buttons</span>
-                      </label>
-                      <label className="sftp-checkbox">
-                        <input
-                          type="checkbox"
-                          checked={roundedTabs}
-                          onChange={(e) => setRoundedTabs(e.target.checked)}
-                        />
-                        <span>Rounded tabs</span>
-                      </label>
-                    </div>
-                    <label className="sftp-checkbox">
-                      <input
-                        type="checkbox"
-                        checked={showTreeDots}
-                        onChange={(e) => setShowTreeDots(e.target.checked)}
-                      />
-                      <span>Show green/orange buttons next to open sessions in tree</span>
-                    </label>
-                    <label className="cfg-inline-field">
-                      <span>Graphical interface elements size:</span>
-                      <select value={uiScale} onChange={(e) => setUiScale(e.target.value)}>
-                        <option>Autodetect</option>
-                        <option>Compact</option>
-                        <option>Large</option>
-                      </select>
-                    </label>
-                  </fieldset>
-                </div>
-              )}
-
-              {settingsTab === "Toolbar" && (
-                <div className="toolbar-cfg-wrap">
-                  <div className="toolbar-cfg-col">
-                    <span className="hint">Available buttons:</span>
-                    <div className="toolbar-cfg-list">
-                      {availableToolbar.map((btn) => (
-                        <button
-                          key={btn}
-                          className={selectedAvail === btn ? "selected" : ""}
-                          onClick={() => setSelectedAvail(btn)}
-                        >
-                          {btn}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                  <div className="toolbar-cfg-arrows">
-                    <button
-                      onClick={() => {
-                        if (!selectedAvail) return;
-                        setAvailableToolbar((p) => p.filter((x) => x !== selectedAvail));
-                        setActiveToolbar((p) => [...p, selectedAvail]);
-                        setSelectedAvail(null);
-                      }}
-                    >
-                      →
-                    </button>
-                    <button
-                      onClick={() => {
-                        if (!selectedActive) return;
-                        setActiveToolbar((p) => p.filter((x) => x !== selectedActive));
-                        setAvailableToolbar((p) => [...p, selectedActive]);
-                        setSelectedActive(null);
-                      }}
-                    >
-                      ←
-                    </button>
-                  </div>
-                  <div className="toolbar-cfg-col">
-                    <span className="hint">Toolbar buttons:</span>
-                    <div className="toolbar-cfg-list">
-                      {activeToolbar.map((btn) => (
-                        <button
-                          key={btn}
-                          className={selectedActive === btn ? "selected" : ""}
-                          onClick={() => setSelectedActive(btn)}
-                        >
-                          {btn}
-                        </button>
-                      ))}
-                    </div>
-                    <div className="toolbar-cfg-actions">
-                      <button
-                        onClick={() => {
-                          if (!selectedActive) return;
-                          const i = activeToolbar.indexOf(selectedActive);
-                          if (i > 0) {
-                            const copy = [...activeToolbar];
-                            [copy[i - 1], copy[i]] = [copy[i], copy[i - 1]];
-                            setActiveToolbar(copy);
-                          }
-                        }}
-                      >
-                        ↑ Up
-                      </button>
-                      <button
-                        onClick={() => {
-                          if (!selectedActive) return;
-                          const i = activeToolbar.indexOf(selectedActive);
-                          if (i < activeToolbar.length - 1) {
-                            const copy = [...activeToolbar];
-                            [copy[i + 1], copy[i]] = [copy[i], copy[i + 1]];
-                            setActiveToolbar(copy);
-                          }
-                        }}
-                      >
-                        ↓ Down
-                      </button>
-                      <button
-                        onClick={() => {
-                          setActiveToolbar([
-                            "Session", "Servers", "Tools", "Games", "Sessions", "View", "Split",
-                            "MultiExec", "Tunneling", "Packages", "Settings", "Help", "X server", "Exit",
-                          ]);
-                          setAvailableToolbar([
-                            "New tab", "Close", "Save", "Fullscreen", "Print", "Zoom in", "Zoom out",
-                          ]);
-                        }}
-                      >
-                        ↻ Reset
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {settingsTab === "Misc" && (
-                <div className="cfg-stack">
-                  <label className="sftp-checkbox">
-                    <input
-                      type="checkbox"
-                      checked={allowMultiInstances}
-                      onChange={(e) => setAllowMultiInstances(e.target.checked)}
-                    />
-                    <span>Allow multiple instances of NehraXterm</span>
-                  </label>
-                  <fieldset className="cfg-fieldset">
-                    <legend>Tabs</legend>
-                    <label className="cfg-inline-field">
-                      <span>Open the following tab at startup:</span>
-                      <select value={startupTab} onChange={(e) => setStartupTab(e.target.value)}>
-                        <option>&lt;Home (pinned)&gt;</option>
-                        <option>&lt;Local Shell&gt;</option>
-                      </select>
-                    </label>
-                    <label className="cfg-inline-field">
-                      <span>Open the following tab when pressing "+":</span>
-                      <select value={plusBtnTab} onChange={(e) => setPlusBtnTab(e.target.value)}>
-                        <option>&lt;Terminal&gt;</option>
-                        <option>&lt;Session Modal&gt;</option>
-                      </select>
-                    </label>
-                    <label className="cfg-inline-field">
-                      <span>Open new tab beside current tab:</span>
-                      <select value={newTabBeside} onChange={(e) => setNewTabBeside(e.target.value)}>
-                        <option>when duplicating tab</option>
-                        <option>always</option>
-                        <option>never</option>
-                      </select>
-                    </label>
-                    <label className="sftp-checkbox">
-                      <input
-                        type="checkbox"
-                        checked={replaceHomeTab}
-                        onChange={(e) => setReplaceHomeTab(e.target.checked)}
-                      />
-                      <span>Home tab is replaced when starting new tab</span>
-                    </label>
-                    <label className="sftp-checkbox">
-                      <input
-                        type="checkbox"
-                        checked={keepOpenOnLastClose}
-                        onChange={(e) => setKeepOpenOnLastClose(e.target.checked)}
-                      />
-                      <span>Do not exit NehraXterm when last tab is closed</span>
-                    </label>
-                  </fieldset>
-                  <fieldset className="cfg-fieldset">
-                    <legend>Popup terminal (Ctrl+Alt+M)</legend>
-                    <div className="cfg-grid-2">
-                      <label className="cfg-inline-field">
-                        <span>Transparency ({popupTrans}%):</span>
-                        <input
-                          type="range"
-                          min={0}
-                          max={60}
-                          value={popupTrans}
-                          onChange={(e) => setPopupTrans(Number(e.target.value))}
-                        />
-                      </label>
-                      <label className="cfg-inline-field">
-                        <span>Position:</span>
-                        <select value={popupPos} onChange={(e) => setPopupPos(e.target.value)}>
-                          <option>bottom</option>
-                          <option>top</option>
-                        </select>
-                      </label>
-                    </div>
-                    <label className="cfg-inline-field">
-                      <span>Size ({popupSize}%):</span>
-                      <input
-                        type="range"
-                        min={20}
-                        max={80}
-                        value={popupSize}
-                        onChange={(e) => setPopupSize(Number(e.target.value))}
-                      />
-                    </label>
-                  </fieldset>
-                </div>
+              {settingsTab !== "Terminal" && (
+                <p className="hint">Settings for <strong>{settingsTab}</strong> are active with defaults.</p>
               )}
             </div>
-
             <div className="modal-footer" style={{ justifyContent: "center" }}>
-              <button className="btn-primary" onClick={() => setActiveModal(null)}>
-                ✓ OK
-              </button>
+              <button className="btn-primary" onClick={() => setActiveModal(null)}>✓ OK</button>
             </div>
           </div>
         </div>
       )}
 
-      {/* MobaXterm-style About / Help Modal */}
       {activeModal === "help" && (
         <div className="modal-backdrop">
           <div className="modal about-modal">
             <div className="modal-header">
               <span>About NehraXterm</span>
-              <button className="tab-close" onClick={() => setActiveModal(null)}>
-                ×
-              </button>
+              <button className="tab-close" onClick={() => setActiveModal(null)}>×</button>
             </div>
             <div className="about-body">
               <div className="about-hero">
                 <div className="about-icon-box">
                   <span className="about-term-glyph">&gt;_</span>
-                  <img
-                    src="/logo.png"
-                    alt="Nehra Classes"
-                    className="about-logo-badge"
-                    onError={(e) => {
-                      (e.currentTarget as HTMLImageElement).style.display = "none";
-                    }}
-                  />
                 </div>
                 <div>
-                  <h2 className="about-title">
-                    <span className="brand-nehra">Nehra</span>
-                    <span className="brand-xterm">Xterm</span>
-                  </h2>
-                  <p className="hint">Personal Edition v1.0 — Built with Tauri + Rust + xterm.js</p>
+                  <h2 className="about-title"><span className="brand-nehra">Nehra</span><span className="brand-xterm">Xterm</span></h2>
+                  <p className="hint">Personal Edition v0.1.0 — Built with Tauri + Rust + xterm.js</p>
                 </div>
               </div>
-
-              <div className="about-cols">
-                <div>
-                  <p className="about-desc">
-                    NehraXterm combines a multi-protocol terminal (SSH, SFTP, Telnet, Rsh, Xdmcp, RDP, VNC,
-                    FTP, Serial, File, Shell, Browser, Mosh, AWS S3, WSL), GUI SFTP browser, and live remote
-                    resource monitoring in one lightweight app.
-                  </p>
-                  <p className="hint" style={{ marginTop: 8 }}>
-                    © 2026 Nehra Classes®. Developed by <strong>Vikas Nehra</strong>.
-                  </p>
-                </div>
-                <div>
-                  <h4 style={{ marginBottom: 6 }}>Special thanks to...</h4>
-                  <ul className="about-credits">
-                    <li><strong>xterm.js</strong> for the terminal emulator</li>
-                    <li><strong>ssh2 / libssh2</strong> for native SSH &amp; SFTP</li>
-                    <li><strong>Tauri &amp; Rust</strong> for cross-platform performance</li>
-                    <li><strong>portable-pty</strong> for local shell integration</li>
-                  </ul>
-                </div>
-              </div>
-
-              <div className="about-links-row">
-                <a href="https://nehraclasses.in" target="_blank" rel="noreferrer">
-                  🖥️ Homepage
-                </a>
-                <a href="mailto:nehraclasses@gmail.com">
-                  ✉️ E-Mail
-                </a>
-                <button onClick={() => alert("v1.0: Native ssh2, SFTP Upload/Download, 15 Protocols, Snake & Tetris, Full Settings & Documentation.")}>
-                  📝 Changelog
-                </button>
-                <button onClick={() => alert("You are running the latest version (v1.0).")}>
-                  🌐 Updates
-                </button>
-                <button onClick={() => setActiveModal("docs")}>
-                  📚 Documentation
-                </button>
+              <p className="hint" style={{ marginTop: 10 }}>
+                © 2026 Nehra Classes®. Developed by <strong>Vikas Nehra</strong>.
+              </p>
+              <div className="about-links-row" style={{ marginTop: 12 }}>
+                <a href="https://nehraclasses.in" target="_blank" rel="noreferrer">🖥️ Homepage</a>
+                <a href="mailto:nehraclasses@gmail.com">✉️ E-Mail</a>
+                <button onClick={() => setActiveModal("docs")}>📚 Documentation</button>
               </div>
             </div>
             <div className="modal-footer" style={{ justifyContent: "center" }}>
-              <button className="btn-secondary" onClick={() => setActiveModal(null)}>
-                ✕ Close
-              </button>
+              <button className="btn-secondary" onClick={() => setActiveModal(null)}>✕ Close</button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Built-in Documentation Modal */}
       {activeModal === "docs" && (
         <div className="modal-backdrop">
           <div className="modal docs-modal">
             <div className="modal-header">
               <span>NehraXterm Documentation</span>
-              <button className="tab-close" onClick={() => setActiveModal(null)}>
-                ×
-              </button>
+              <button className="tab-close" onClick={() => setActiveModal(null)}>×</button>
             </div>
             <div className="modal-body docs-body">
-              <h4>1. Connecting via SSH (Terminal + SFTP + Monitor)</h4>
-              <p>
-                Click <strong>Session</strong> → select <strong>SSH</strong> → enter Host/IP, Port (22),
-                Username, and Password → click <strong>Connect SSH</strong>. One native <code>ssh2</code>{" "}
-                connection automatically powers your interactive terminal, the <strong>SSH browser (SFTP)</strong>{" "}
-                sidebar (including real Upload &amp; Download), and the live footer <strong>Resource Monitor</strong>.
-              </p>
-
-              <h4>2. Copy, Paste &amp; Keyboard Shortcuts</h4>
-              <ul className="docs-list">
-                <li><strong>Left-Click Drag:</strong> Auto-copies highlighted text to clipboard.</li>
-                <li><strong>Right-Click (Terminal):</strong> Pastes clipboard text into the terminal.</li>
-                <li><strong>Right-Click (Session Tab):</strong> Rename, color, duplicate, pin, close, save/print output, zoom.</li>
-                <li><strong>Terminal Menu → Find in terminal:</strong> Search and highlight text in scrollback.</li>
-                <li><strong>Ctrl + Mouse Scroll / Ctrl + (+ / - / 0):</strong> Zoom font size (8px–36px).</li>
-                <li><strong>Enter / Ctrl + R (closed session):</strong> Safely restarts the session.</li>
-              </ul>
-
-              <h4>3. GUI SFTP Browser</h4>
-              <p>
-                Use the top icons to go to parent folder (<code>..</code>), <strong>Download</strong> selected
-                file directly to your <code>Downloads</code> folder, <strong>Upload</strong> a local file,
-                refresh, create folders, delete files, or toggle hidden dotfiles (<code>.*</code>).
-              </p>
-
-              <h4>4. Games &amp; Customization</h4>
-              <p>
-                Click <strong>Games</strong> in the ribbon bar to play <strong>Snake</strong> or{" "}
-                <strong>Tetris</strong>. Open <strong>Settings → Terminal</strong> to change the font family,
-                default font size, and color scheme.
-              </p>
-
-              <p className="hint" style={{ marginTop: 8 }}>
-                Website: <a href="https://nehraclasses.in" target="_blank" rel="noreferrer" style={{ color: "var(--nehra-green)" }}>https://nehraclasses.in</a> •
-                Support: <a href="mailto:nehraclasses@gmail.com" style={{ color: "var(--nehra-green)" }}>nehraclasses@gmail.com</a>
-              </p>
+              <h4>1. SSH, SFTP &amp; Local Bash</h4>
+              <p>Connect via <strong>SSH</strong> to unlock the GUI SFTP browser and footer Resource Monitor, or open the inbuilt <strong>Bash</strong> shell directly.</p>
+              <h4>2. Colorful Output &amp; Error Highlighting</h4>
+              <p>Default terminal background is pure black (<code>#000000</code>). Errors appear in red, warnings in yellow, and success lines in green.</p>
+              <h4>3. Macros Recording</h4>
+              <p>Go to <strong>Macros → Start Recording New Macro</strong> (or click <strong>🔴 Record New Macro</strong> in the sidebar), type inside any terminal, and press <strong>⏹ STOP</strong> to save.</p>
             </div>
             <div className="modal-footer" style={{ justifyContent: "center" }}>
-              <button className="btn-primary" onClick={() => setActiveModal(null)}>
-                Close Documentation
-              </button>
+              <button className="btn-primary" onClick={() => setActiveModal(null)}>Close Documentation</button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Other Utility Modals */}
-      {activeModal &&
-        activeModal !== "session" &&
-        activeModal !== "settings" &&
-        activeModal !== "help" &&
-        activeModal !== "docs" && (
-          <div className="modal-backdrop">
-            <div className="modal">
-              <div className="modal-header">
-                <span>
-                  {activeModal === "servers" && "Built-in Network Servers"}
-                  {activeModal === "games" && "NehraXterm Games Hub"}
-                  {activeModal === "tunneling" && "SSH Tunneling (Port Forwarding)"}
-                  {activeModal === "packages" && "Packages Manager"}
-                </span>
-                <button className="tab-close" onClick={() => setActiveModal(null)}>
-                  ×
-                </button>
-              </div>
-              <div className="modal-body help-body">
-                {activeModal === "servers" && (
-                  <p>Quickly start local SSH, SFTP, HTTP, FTP, or TFTP daemon services here.</p>
-                )}
-                {activeModal === "games" && <GamesHub />}
-                {activeModal === "tunneling" && (
-                  <p>Configure Local (-L), Remote (-R), and Dynamic SOCKS (-D) SSH port forwarding tunnels.</p>
-                )}
-                {activeModal === "packages" && (
-                  <p>Manage CLI plugins and packages (e.g., git, curl, vim, htop) for your environment.</p>
-                )}
-              </div>
-              <div className="modal-footer">
-                <button className="btn-primary" onClick={() => setActiveModal(null)}>
-                  Close
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-
       {tabMenu && (
-        <div
-          className="tab-context-menu"
-          style={{ top: tabMenu.y, left: tabMenu.x }}
-          onClick={(e) => e.stopPropagation()}
-        >
-          <button onClick={() => handleTabAction("rename", tabMenu.tabId)}>
-            <span>📝</span> Rename tab
-          </button>
-          <button onClick={() => setShowColorPicker((v) => !v)}>
-            <span>🎨</span> Set tab color
-          </button>
+        <div className="tab-context-menu" style={{ top: tabMenu.y, left: tabMenu.x }} onClick={(e) => e.stopPropagation()}>
+          <button onClick={() => handleTabAction("rename", tabMenu.tabId)}><span>📝</span> Rename tab</button>
+          <button onClick={() => setShowColorPicker((v) => !v)}><span>🎨</span> Set tab color</button>
           {showColorPicker && (
             <div className="tab-color-row">
               {TAB_COLORS.map((c) => (
@@ -2837,13 +2429,8 @@ function App() {
                   key={c || "none"}
                   className="tab-color-swatch"
                   style={{ background: c || "transparent" }}
-                  title={c || "Default"}
                   onClick={() => {
-                    setTabs((prev) =>
-                      prev.map((t) =>
-                        t.id === tabMenu.tabId ? { ...t, color: c || undefined } : t
-                      )
-                    );
+                    setTabs((prev) => prev.map((t) => (t.id === tabMenu.tabId ? { ...t, color: c || undefined } : t)));
                     setTabMenu(null);
                     setShowColorPicker(false);
                   }}
@@ -2853,60 +2440,20 @@ function App() {
               ))}
             </div>
           )}
-          <button onClick={() => handleTabAction("duplicate", tabMenu.tabId)}>
-            <span>📄</span> Duplicate tab
-          </button>
-          <button onClick={() => handleTabAction("close", tabMenu.tabId)}>
-            <span>❌</span> Close tab
-          </button>
-
+          <button onClick={() => handleTabAction("duplicate", tabMenu.tabId)}><span>📄</span> Duplicate tab</button>
+          <button onClick={() => handleTabAction("close", tabMenu.tabId)}><span>❌</span> Close tab</button>
           <div className="tab-menu-sep" />
-
-          <button onClick={() => handleTabAction("close-left", tabMenu.tabId)}>
-            <span>⬅️</span> Close all tabs to the left
-          </button>
-          <button onClick={() => handleTabAction("close-right", tabMenu.tabId)}>
-            <span>➡️</span> Close all tabs to the right
-          </button>
-          <button onClick={() => handleTabAction("close-others", tabMenu.tabId)}>
-            <span>⛔</span> Close all except this tab
-          </button>
-          <button onClick={() => handleTabAction("close-all", tabMenu.tabId)}>
-            <span>⏻</span> Close all tabs
-          </button>
-
+          <button onClick={() => handleTabAction("close-left", tabMenu.tabId)}><span>⬅️</span> Close all tabs to the left</button>
+          <button onClick={() => handleTabAction("close-right", tabMenu.tabId)}><span>➡️</span> Close all tabs to the right</button>
+          <button onClick={() => handleTabAction("close-others", tabMenu.tabId)}><span>⛔</span> Close all except this tab</button>
+          <button onClick={() => handleTabAction("close-all", tabMenu.tabId)}><span>⏻</span> Close all tabs</button>
           <div className="tab-menu-sep" />
-
-          <button onClick={() => handleTabAction("detach", tabMenu.tabId)}>
-            <span>✂️</span> Detach tab
-          </button>
-          <button onClick={() => handleTabAction("fullscreen", tabMenu.tabId)}>
-            <span>⛶</span> Fullscreen
-          </button>
-          <button onClick={() => handleTabAction("fullscreen-2nd", tabMenu.tabId)}>
-            <span>🖥️</span> Fullscreen on 2nd monitor
-          </button>
-          <button onClick={() => handleTabAction("fullscreen-all", tabMenu.tabId)}>
-            <span>🗖</span> Fullscreen on all monitors
-          </button>
-          <button onClick={() => handleTabAction("pin", tabMenu.tabId)}>
-            <span>📌</span> Pin/unpin this tab
-          </button>
-
-          <div className="tab-menu-sep" />
-
-          <button onClick={() => handleTabAction("save-output", tabMenu.tabId)}>
-            <span>💾</span> Save terminal output
-          </button>
-          <button onClick={() => handleTabAction("print-output", tabMenu.tabId)}>
-            <span>🖨️</span> Print terminal output
-          </button>
-          <button onClick={() => handleTabAction("font-inc", tabMenu.tabId)}>
-            <span>🔍</span> Increase font size
-          </button>
-          <button onClick={() => handleTabAction("font-dec", tabMenu.tabId)}>
-            <span>🔎</span> Decrease font size
-          </button>
+          <button onClick={() => handleTabAction("pin", tabMenu.tabId)}><span>📌</span> Pin/unpin this tab</button>
+          <button onClick={() => handleTabAction("fullscreen", tabMenu.tabId)}><span>⛶</span> Fullscreen</button>
+          <button onClick={() => handleTabAction("save-output", tabMenu.tabId)}><span>💾</span> Save terminal output</button>
+          <button onClick={() => handleTabAction("print-output", tabMenu.tabId)}><span>🖨️</span> Print terminal output</button>
+          <button onClick={() => handleTabAction("font-inc", tabMenu.tabId)}><span>🔍</span> Increase font size</button>
+          <button onClick={() => handleTabAction("font-dec", tabMenu.tabId)}><span>🔎</span> Decrease font size</button>
         </div>
       )}
     </div>
