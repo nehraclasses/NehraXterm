@@ -2,12 +2,12 @@ use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize}
 use ssh2::{Session};
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::net::{TcpStream, UdpSocket};
 use std::path::Path;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::thread;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 struct PtySession {
     writer: Box<dyn Write + Send>,
@@ -19,6 +19,7 @@ struct SshConnection {
     session: Arc<Mutex<Session>>,
     stdin_tx: std::sync::mpsc::Sender<Vec<u8>>,
     resize_tx: std::sync::mpsc::Sender<(u32, u32)>,
+    stop_tx: std::sync::mpsc::Sender<()>,
 }
 
 struct AppState {
@@ -45,6 +46,49 @@ struct ResourceStats {
     uptime: String,
 }
 
+fn write_app_log(app: &AppHandle, message: &str) {
+    if let Ok(dir) = app.path().app_log_dir() {
+        if std::fs::create_dir_all(&dir).is_ok() {
+            let path = dir.join("nehraxterm.log");
+            if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+                use std::io::Write as _;
+                let timestamp = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs()).unwrap_or_default();
+                let _ = writeln!(file, "[{}] {}", timestamp, message.replace('\r', " " ).replace('\n', " "));
+            }
+        }
+    }
+}
+
+#[tauri::command]
+fn get_log_path(app: AppHandle) -> Result<String, String> {
+    let dir = app.path().app_log_dir().map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&dir).map_err(|e| format!("Cannot create log directory: {}", e))?;
+    let path = dir.join("nehraxterm.log");
+    if !path.exists() {
+        std::fs::File::create(&path).map_err(|e| format!("Cannot create log file: {}", e))?;
+    }
+    Ok(path.to_string_lossy().to_string())
+}
+
+#[tauri::command]
+fn send_wake_on_lan(mac: String) -> Result<String, String> {
+    let normalized = mac.replace([':', '-', '.'], "");
+    if normalized.len() != 12 || !normalized.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("Enter a valid 12-digit MAC address (for example AA:BB:CC:DD:EE:FF).".into());
+    }
+    let bytes: Vec<u8> = (0..12).step_by(2)
+        .map(|i| u8::from_str_radix(&normalized[i..i + 2], 16).map_err(|e| e.to_string()))
+        .collect::<Result<_, _>>()?;
+    let mut packet = vec![0xFF; 6];
+    for _ in 0..16 { packet.extend_from_slice(&bytes); }
+    let socket = UdpSocket::bind("0.0.0.0:0").map_err(|e| format!("Cannot open UDP socket: {}", e))?;
+    socket.set_broadcast(true).map_err(|e| e.to_string())?;
+    socket.send_to(&packet, "255.255.255.255:9").map_err(|e| format!("Wake-on-LAN send failed: {}", e))?;
+    Ok(format!("Magic packet sent to {} (broadcast UDP port 9).", mac))
+}
+
 #[tauri::command]
 async fn start_terminal(
     app: AppHandle,
@@ -60,6 +104,7 @@ async fn start_terminal(
     key_path: Option<String>,
 ) -> Result<(), String> {
     let proto = protocol.unwrap_or_else(|| "LOCAL".to_string());
+    write_app_log(&app, &format!("Starting {} session {}", proto, session_id));
     let target_host = host.unwrap_or_default();
     let target_user = username.unwrap_or_else(|| "root".to_string());
 
@@ -101,8 +146,8 @@ async fn start_terminal(
             format!("https://{}", target_host)
         };
         if cfg!(target_os = "windows") {
-            Command::new("cmd")
-                .args(["/C", "start", "", &url])
+            Command::new("rundll32")
+                .args(["url.dll,FileProtocolHandler", &url])
                 .spawn()
                 .map_err(|e| e.to_string())?;
         } else {
@@ -183,6 +228,7 @@ async fn start_terminal(
         let term_sess = shared_sess.clone();
         let (stdin_tx, stdin_rx) = std::sync::mpsc::channel::<Vec<u8>>();
         let (resize_tx, resize_rx) = std::sync::mpsc::channel::<(u32, u32)>();
+        let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
 
         state.ssh_sessions.lock().unwrap().insert(
             session_id.clone(),
@@ -190,6 +236,7 @@ async fn start_terminal(
                 session: shared_sess,
                 stdin_tx,
                 resize_tx,
+                stop_tx,
             },
         );
 
@@ -197,6 +244,7 @@ async fn start_terminal(
         thread::spawn(move || {
             let mut buf = [0u8; 4096];
             loop {
+                if stop_rx.try_recv().is_ok() { let _ = channel.close(); break; }
                 if let Ok(_guard) = term_sess.try_lock() {
                     while let Ok((c, r)) = resize_rx.try_recv() {
                         let _ = channel.request_pty_size(c, r, None, None);
@@ -410,8 +458,11 @@ fn resize_terminal(
 }
 
 #[tauri::command]
-fn close_terminal(state: State<'_, AppState>, session_id: String) -> Result<(), String> {
-    state.ssh_sessions.lock().unwrap().remove(&session_id);
+fn close_terminal(app: AppHandle, state: State<'_, AppState>, session_id: String) -> Result<(), String> {
+    write_app_log(&app, &format!("Closing session {}", session_id));
+    if let Some(ssh) = state.ssh_sessions.lock().unwrap().remove(&session_id) {
+        let _ = ssh.stop_tx.send(());
+    }
     state.pty_sessions.lock().unwrap().remove(&session_id);
     Ok(())
 }
@@ -659,6 +710,8 @@ pub fn run() {
             ssh_sessions: Arc::new(Mutex::new(HashMap::new())),
         })
         .invoke_handler(tauri::generate_handler![
+            get_log_path,
+            send_wake_on_lan,
             start_terminal,
             write_terminal,
             resize_terminal,

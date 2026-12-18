@@ -1,5 +1,7 @@
 # NehraXterm
 
+**Release: v0.4.0 (2027)**
+
 A fast, cross-platform, MobaXterm-inspired multi-protocol terminal emulator built with **Tauri**, **Rust**, **React**, and **xterm.js**.
 
 Created by **Nehra Classes** (Vikas Nehra) — [nehraclasses.in](https://nehraclasses.in)
@@ -14,6 +16,15 @@ Created by **Nehra Classes** (Vikas Nehra) — [nehraclasses.in](https://nehracl
 - **Customizable UI:** Dark/Light mode, live terminal font family & color presets (`Nehra Dark`, `Matrix Green`, `Dracula`, `Ubuntu Dark`, `Classic Light`), and a 7-tab Configuration modal (`General`, `Terminal`, `X11`, `SSH`, `Display`, `Toolbar`, `Misc`).
 - **Productivity Extras:** Left-click drag auto-copy, right-click paste, `Ctrl + Scroll` font zoom, MultiExec broadcast, Macros, and split view.
 
+## Release notes (v0.4.0)
+
+- Corrected the About dialog version and synchronized application manifests.
+- Added an application log file location command and basic lifecycle logging.
+- Implemented Wake-on-LAN magic-packet transmission.
+- SSH private-key selection now uses the native file picker and passes the selected path to the backend.
+- Preserved raw terminal output instead of applying keyword-based color rewriting.
+- Replaced the starter Vite page title and missing Vite favicon reference.
+
 ## Prerequisites
 
 - **Node.js** (v18+) & npm
@@ -26,3 +37,10 @@ Created by **Nehra Classes** (Vikas Nehra) — [nehraclasses.in](https://nehracl
 ```bash
 npm install
 npm run tauri dev
+
+## Security and validation notes
+
+- SSH host-key verification against a trusted `known_hosts` store is not yet implemented in this release. Do not use this build for connections where server identity verification is a requirement until that control is added.
+- Installer signing requires the maintainer's platform-specific signing certificates and secrets; unsigned local builds are not equivalent to signed production installers.
+- Protocols that launch system tools (for example RDP, VNC, Telnet, Mosh, Serial, and AWS CLI) still require those tools to be installed on the host operating system.
+- The source archive was updated, but a complete native Rust/Tauri build and installer test must be run on supported Windows, macOS, and Linux hosts before publishing.

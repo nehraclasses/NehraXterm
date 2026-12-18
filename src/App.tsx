@@ -5,6 +5,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { check } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
+import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import "@xterm/xterm/css/xterm.css";
 import "./App.css";
 
@@ -203,22 +204,7 @@ const FONT_FAMILIES = [
 
 const TAB_COLORS = ["#1b8a00", "#0284c7", "#d97706", "#dc2626", "#7c3aed", "#db2777", ""];
 
-const colorizeOutput = (raw: string) =>
-  raw
-    .split(/(\r?\n)/)
-    .map((line) => {
-      if (/(error|failed|denied|not found|cannot|fatal|exception)/i.test(line)) {
-        return `\x1b[1;31m${line}\x1b[0m`;
-      }
-      if (/(success|updated|installed|connected|ok|done)/i.test(line)) {
-        return `\x1b[32m${line}\x1b[0m`;
-      }
-      if (/(warning|warn|deprecated)/i.test(line)) {
-        return `\x1b[33m${line}\x1b[0m`;
-      }
-      return line;
-    })
-    .join("");
+const colorizeOutput = (raw: string) => raw; // Preserve terminal ANSI sequences and literal command output.
 
 function SnakeGame() {
   const SIZE = 18;
@@ -1942,7 +1928,7 @@ function App() {
 
       <footer className="app-footer">
         <div className="footer-left">
-          <span>© 2026 Nehra Classes®. All rights reserved.</span>
+          <span>© 2027 Nehra Classes®. All rights reserved.</span>
           {showMonitor && activeSshSession && (
             <div className="resource-strip">
               <span>CPU: <strong>{resStats?.cpu || "—"}</strong></span>
@@ -2010,7 +1996,13 @@ function App() {
                           onKeyDown={(e) => { if (e.key === "Enter") handleStartSession(); }}
                         />
                       ) : (
-                        <input type="file" onChange={(e) => setKeyFileName(e.target.files?.[0]?.name || "")} />
+                        <div className="key-file-picker">
+                          <button type="button" className="btn-secondary" onClick={async () => {
+                            const selected = await openFileDialog({ multiple: false, directory: false, title: "Select SSH private key" });
+                            if (typeof selected === "string") setKeyFileName(selected);
+                          }}>Choose private key…</button>
+                          <span className="hint">{keyFileName ? keyFileName.split(/[\\/]/).pop() : "No key selected"}</span>
+                        </div>
                       )}
                     </div>
                   )}
@@ -2646,11 +2638,11 @@ function App() {
                 </div>
                 <div>
                   <h2 className="about-title"><span className="brand-nehra">Nehra</span><span className="brand-xterm">Xterm</span></h2>
-                  <p className="hint">Personal Edition v0.2.0 — Built with Tauri + Rust + xterm.js</p>
+                  <p className="hint">Personal Edition v0.4.0 — Built with Tauri + Rust + xterm.js</p>
                 </div>
               </div>
               <p className="hint" style={{ marginTop: 10 }}>
-                © 2026 Nehra Classes®. Developed by <strong>Vikas Nehra</strong>.
+                © 2027 Nehra Classes®. Developed by <strong>Vikas Nehra</strong>.
               </p>
               <div className="about-links-row" style={{ marginTop: 12 }}>
                 <a href="https://nehraclasses.in" target="_blank" rel="noreferrer">🖥️ Homepage</a>
