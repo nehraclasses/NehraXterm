@@ -1,5 +1,5 @@
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
-use ssh2::Session;
+use ssh2::{Session};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::TcpStream;
@@ -46,7 +46,7 @@ struct ResourceStats {
 }
 
 #[tauri::command]
-fn start_terminal(
+async fn start_terminal(
     app: AppHandle,
     state: State<'_, AppState>,
     session_id: String,

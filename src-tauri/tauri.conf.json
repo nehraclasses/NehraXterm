@@ -20,7 +20,7 @@
       }
     ],
     "security": {
-      "csp": null
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https:; connect-src 'self' https://github.com https://objects.githubusercontent.com https://raw.githubusercontent.com"
     }
   },
   "bundle": {
@@ -39,6 +39,7 @@
     "updater": {
       "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDY4QkIyRUFCNEY4NEU0RjAKUldUdzVJUlBxeTY3YUF6ZkRGL0UrWUVYQWkrN2t1Wmd2YVpQZ0FNb3gvTnBQdFloM3JLaEhCblAK",
       "endpoints": [
+        "https://github.com/nehraclasses/NehraXterm/releases/latest/download/latest.json",
         "https://raw.githubusercontent.com/nehraclasses/nehraclasses.in/main/releases/latest.json"
       ]
     }

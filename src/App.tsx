@@ -29,6 +29,19 @@ type Protocol =
 type ThemeMode = "dark" | "light";
 type AuthMethod = "password" | "key";
 type SidebarTab = "sessions" | "tools" | "macros" | "sftp";
+
+const makeId = () =>
+  typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    ? crypto.randomUUID()
+    : `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+
+const STORAGE_KEYS = {
+  sessions: "nehraxterm.sessions.v1",
+  macros: "nehraxterm.macros.v1",
+  settings: "nehraxterm.settings.v1",
+  history: "nehraxterm.history.v1",
+};
+
 type SettingsTab = "General" | "Terminal" | "X11" | "SSH" | "Display" | "Toolbar" | "Misc";
 type SplitLayout = "single" | "vertical" | "horizontal" | "quad";
 type ModalType =
@@ -1025,7 +1038,7 @@ function App() {
   }, [showMonitor, activeSshSession?.id]);
 
   const addSessionTab = (session: Omit<SessionTab, "id">) => {
-    const id = Date.now().toString();
+    const id = makeId();
     const newTab: SessionTab = { id, ...session };
     setTabs((prev) => [...prev, newTab]);
     setHistory((prev) => [newTab, ...prev.slice(0, 14)]);
@@ -1230,7 +1243,7 @@ function App() {
     if (!newMacroName.trim() || !newMacroCmd.trim()) return;
     setMacros((prev) => [
       ...prev,
-      { id: Date.now().toString(), name: newMacroName.trim(), command: newMacroCmd + "\r" },
+      { id: makeId(), name: newMacroName.trim(), command: newMacroCmd + "\r" },
     ]);
     setNewMacroName("");
     setNewMacroCmd("");
@@ -1247,7 +1260,7 @@ function App() {
       if (cmd.trim()) {
         const name = prompt("Name this recorded macro:", `Macro ${macros.length + 1}`);
         if (name && name.trim()) {
-          setMacros((prev) => [...prev, { id: Date.now().toString(), name: name.trim(), command: cmd }]);
+          setMacros((prev) => [...prev, { id: makeId(), name: name.trim(), command: cmd }]);
         }
       }
     }
@@ -1342,7 +1355,7 @@ function App() {
       items: [
         { label: "📘 Documentation", action: () => setActiveModal("docs") },
         { label: "🌐 Check for updates", action: () => checkForUpdates(true) },
-        { label: "📝 View NehraXterm log file", action: () => alert("Log file location: %APPDATA%/NehraXterm/nehraxterm.log") },
+        { label: "📝 View NehraXterm log file", action: () => invoke<string>("get_log_path").then((p) => window.alert(`Log file: ${p}`)).catch((e) => window.alert(String(e))) },
         { label: "🪄 Try NehraXterm Pro Customizer", action: () => setActiveModal("settings") },
         { label: "ℹ️ About NehraXterm", action: () => setActiveModal("help") },
       ],
@@ -1672,7 +1685,7 @@ function App() {
                   { icon: "⇄", name: "NehraSSHTunnel (port forwarding)", act: () => setActiveModal("tunneling") },
                   { icon: "🔑", name: "NehraKeyGen (SSH key generator)", act: () => setActiveModal("keygen") },
                   { icon: "🔌", name: "List open network ports", act: () => runMacro("netstat -an\r") },
-                  { icon: "⚡", name: "Wake On Lan", act: () => { const mac = prompt("Enter target MAC address:"); if (mac) alert(`WoL magic packet queued for ${mac}`); } },
+                  { icon: "⚡", name: "Wake On Lan", act: () => { const mac = window.prompt("Enter target MAC address:"); if (mac) invoke<string>("send_wake_on_lan", { mac }).then((msg) => window.alert(msg)).catch((e) => window.alert(String(e))); } },
                   { icon: "📡", name: "Network scanner", act: () => runMacro("arp -a\r") },
                   { icon: "📶", name: "Ports scanner", act: () => { const h = prompt("Host/IP to scan:", "127.0.0.1"); if (h) runMacro(`Test-NetConnection -ComputerName ${h} -Port 22\r`); } },
                   { icon: "🔍", name: "Network packets capture", act: () => runMacro("pktmon start --capture\r") },
@@ -2109,7 +2122,7 @@ function App() {
                     const localPort = prompt("Local forward port:", "8080") || "8080";
                     const dest = prompt("Destination (host:port):", "127.0.0.1:80") || "127.0.0.1:80";
                     const sshServer = prompt("SSH server:", activeSshSession?.host || "user@host") || "user@host";
-                    setTunnels((p) => [...p, { id: Date.now().toString(), name, type: "Local (-L)", running: false, localPort, dest, sshServer }]);
+                    setTunnels((p) => [...p, { id: makeId(), name, type: "Local (-L)", running: false, localPort, dest, sshServer }]);
                   }}
                 >
                   🪄 New SSH tunnel
