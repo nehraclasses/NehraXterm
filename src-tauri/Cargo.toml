@@ -1,6 +1,6 @@
 [package]
 name = "nehraxterm"
-version = "0.2.0"
+version = "0.3.0"
 description = "NehraXterm — Cross-Platform Multi-Protocol Terminal"
 authors = ["Vikas Nehra"]
 edition = "2021"
