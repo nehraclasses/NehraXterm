@@ -35,13 +35,6 @@ const makeId = () =>
     ? crypto.randomUUID()
     : `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
 
-const STORAGE_KEYS = {
-  sessions: "nehraxterm.sessions.v1",
-  macros: "nehraxterm.macros.v1",
-  settings: "nehraxterm.settings.v1",
-  history: "nehraxterm.history.v1",
-};
-
 type SettingsTab = "General" | "Terminal" | "X11" | "SSH" | "Display" | "Toolbar" | "Misc";
 type SplitLayout = "single" | "vertical" | "horizontal" | "quad";
 type ModalType =
