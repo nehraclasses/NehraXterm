@@ -1,0 +1,89 @@
+name: Build Linux (.deb/.rpm) & macOS (.app/.dmg)
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to upload assets to (e.g. v0.2.0)"
+        required: true
+        default: "v0.2.0"
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: ubuntu-22.04
+            target: ""
+            args: "--bundles deb,rpm"
+          - platform: macos-latest
+            target: "aarch64-apple-darwin"
+            args: "--target aarch64-apple-darwin --bundles dmg"
+
+    runs-on: ${{ matrix.platform }}
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux dependencies (.deb, .rpm, ssh2/OpenSSL)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            build-essential \
+            curl \
+            wget \
+            file \
+            libxdo-dev \
+            libssl-dev \
+            pkg-config \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            rpm
+
+      - name: Install macOS Rust target
+        if: runner.os == 'macOS' && matrix.target != ''
+        run: |
+          rustup target add ${{ matrix.target }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Package macOS .app bundle as zip
+        if: runner.os == 'macOS'
+        run: |
+          npm run tauri build -- --target ${{ matrix.target }} --bundles app
+          APP_DIR="src-tauri/target/${{ matrix.target }}/release/bundle/macos"
+          cd "$APP_DIR"
+          zip -r -y "NehraXterm-macos.app.zip" *.app
+
+      - name: Build & release with Tauri Action
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          tagName: ${{ github.event.inputs.tag || github.ref_name }}
+          releaseName: "NehraXterm ${{ github.event.inputs.tag || github.ref_name }}"
+          releaseBody: "NehraXterm desktop installers for Linux (.deb, .rpm) and macOS (.app, .dmg)."
+          releaseDraft: true
+          prerelease: false
+          args: ${{ matrix.args }}
