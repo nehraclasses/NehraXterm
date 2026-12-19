@@ -5,6 +5,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { check } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
+import { getVersion } from "@tauri-apps/api/app";
+import { revealItemInDir } from "@tauri-apps/plugin-opener";
 import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import "@xterm/xterm/css/xterm.css";
 import "./App.css";
@@ -30,6 +32,62 @@ type Protocol =
 type ThemeMode = "dark" | "light";
 type AuthMethod = "password" | "key";
 type SidebarTab = "sessions" | "tools" | "macros" | "sftp";
+
+const MACROS_STORAGE_KEY = "nehraxterm.macros.v1";
+
+// Turns raw terminal keystrokes into clean command lines (handles Backspace, ignores
+// arrow/function key escape sequences and control characters).
+class MacroRecorder {
+  private line = "";
+  private lines: string[] = [];
+  feed(data: string) {
+    for (let i = 0; i < data.length; i++) {
+      const ch = data[i];
+      if (ch === "\x1b") {
+        // skip an escape sequence (CSI / SS3 / alt-key)
+        const next = data[i + 1];
+        if (next === "[" || next === "O") {
+          i += 2;
+          while (i < data.length && !/[A-Za-z~]/.test(data[i])) i++;
+        } else {
+          i += 1;
+        }
+        continue;
+      }
+      if (ch === "\r" || ch === "\n") {
+        if (ch === "\n" && data[i - 1] === "\r") continue;
+        if (this.line.trim()) this.lines.push(this.line);
+        this.line = "";
+      } else if (ch === "\x7f" || ch === "\b") {
+        this.line = this.line.slice(0, -1);
+      } else if (ch === "\x03" || ch === "\x15") {
+        this.line = ""; // Ctrl+C / Ctrl+U clear the current line
+      } else if (ch >= " ") {
+        this.line += ch;
+      }
+    }
+  }
+  reset() { this.line = ""; this.lines = []; }
+  // Returns the recorded commands, each terminated by Enter, ready to be replayed.
+  finish(): string {
+    if (this.line.trim()) this.lines.push(this.line);
+    const out = this.lines.map((l) => l + "\r").join("");
+    this.reset();
+    return out;
+  }
+}
+
+const loadSavedMacros = (): MacroItem[] | null => {
+  try {
+    const raw = localStorage.getItem(MACROS_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (Array.isArray(parsed) && parsed.every((m) => m && typeof m.id === "string" && typeof m.name === "string" && typeof m.command === "string")) {
+      return parsed as MacroItem[];
+    }
+  } catch { /* ignore corrupt storage */ }
+  return null;
+};
 
 const makeId = () =>
   typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
@@ -535,6 +593,7 @@ function TerminalView({
   termColorPreset,
   onRegisterActions,
   onRecordKey,
+  rightClickPaste = true,
 }: {
   isActive: boolean;
   theme: ThemeMode;
@@ -544,11 +603,16 @@ function TerminalView({
   termColorPreset: string;
   onRegisterActions?: (id: string, actions: TermActions) => void;
   onRecordKey?: (data: string) => void;
+  rightClickPaste?: boolean;
 }) {
   const terminalRef = useRef<HTMLDivElement>(null);
   const fitAddonRef = useRef<FitAddon | null>(null);
   const termRef = useRef<Terminal | null>(null);
   const isClosedRef = useRef(false);
+  const onRecordKeyRef = useRef(onRecordKey);
+  onRecordKeyRef.current = onRecordKey;
+  const rightClickPasteRef = useRef(rightClickPaste);
+  rightClickPasteRef.current = rightClickPaste;
 
   const launchSession = (term: Terminal) => {
     isClosedRef.current = false;
@@ -639,19 +703,24 @@ function TerminalView({
 
     launchSession(term);
 
+    let copyTimer: ReturnType<typeof setTimeout> | null = null;
     const selectionDisposable = term.onSelectionChange(() => {
-      const selectedText = term.getSelection();
-      if (selectedText && selectedText.length > 0) {
-        navigator.clipboard.writeText(selectedText).catch(() => {});
-      }
+      if (copyTimer) clearTimeout(copyTimer);
+      copyTimer = setTimeout(() => {
+        const selectedText = term.getSelection();
+        if (selectedText && selectedText.length > 0) {
+          navigator.clipboard.writeText(selectedText).catch(() => {});
+        }
+      }, 250);
     });
 
     const handleContextMenu = async (e: MouseEvent) => {
       e.preventDefault();
-      if (isClosedRef.current) return;
+      if (isClosedRef.current || !rightClickPasteRef.current) return;
       try {
         const text = await navigator.clipboard.readText();
         if (text) {
+          onRecordKeyRef.current?.(text);
           invoke("write_terminal", { sessionId: session.id, data: text }).catch(() => {});
         }
       } catch {
@@ -660,7 +729,7 @@ function TerminalView({
     };
 
     term.onData((data) => {
-      onRecordKey?.(data);
+      onRecordKeyRef.current?.(data);
       if (isClosedRef.current) {
         if (data === "\r" || data === "\x12") {
           term.clear();
@@ -726,6 +795,7 @@ function TerminalView({
     window.addEventListener("resize", syncSize);
 
     return () => {
+      if (copyTimer) clearTimeout(copyTimer);
       selectionDisposable.dispose();
       container.removeEventListener("contextmenu", handleContextMenu);
       container.removeEventListener("wheel", handleWheel);
@@ -812,7 +882,22 @@ function App() {
 
   // Macro Recording State
   const [isRecording, setIsRecording] = useState(false);
-  const recordedBufferRef = useRef("");
+  const isRecordingRef = useRef(false);
+  const recorderRef = useRef(new MacroRecorder());
+
+  // App version (read from the real app manifest so About is never out of sync)
+  const [appVersion, setAppVersion] = useState("");
+  useEffect(() => { getVersion().then(setAppVersion).catch(() => setAppVersion("")); }, []);
+
+  // In-app text input dialog (window.prompt() is not reliable inside Tauri webviews)
+  const [inputDialog, setInputDialog] = useState<{
+    title: string; value: string; resolve: (v: string | null) => void;
+  } | null>(null);
+  const askInput = (title: string, defaultValue = ""): Promise<string | null> =>
+    new Promise((resolve) => setInputDialog({ title, value: defaultValue, resolve }));
+  const closeInputDialog = (result: string | null) => {
+    setInputDialog((d) => { d?.resolve(result); return null; });
+  };
 
   // Office & Network Tool States
   const [editorText, setEditorText] = useState("#!/bin/bash\necho 'Hello from NehraXterm'\n");
@@ -901,11 +986,14 @@ function App() {
     local: true,
   });
 
-  const [macros, setMacros] = useState<MacroItem[]>([
+  const [macros, setMacros] = useState<MacroItem[]>(() => loadSavedMacros() ?? [
     { id: "m1", name: "System Info", command: "whoami; hostname; uname -a\r" },
     { id: "m2", name: "List Files", command: "ls -la\r" },
     { id: "m3", name: "Disk Usage", command: "df -h\r" },
   ]);
+  useEffect(() => {
+    try { localStorage.setItem(MACROS_STORAGE_KEY, JSON.stringify(macros)); } catch { /* storage unavailable */ }
+  }, [macros]);
   const [newMacroName, setNewMacroName] = useState("");
   const [newMacroCmd, setNewMacroCmd] = useState("");
 
@@ -1057,10 +1145,11 @@ function App() {
     if (!target) return;
     switch (action) {
       case "rename": {
-        const nextTitle = prompt("Rename tab:", target.title);
-        if (nextTitle && nextTitle.trim()) {
-          setTabs((prev) => prev.map((t) => (t.id === tabId ? { ...t, title: nextTitle.trim() } : t)));
-        }
+        askInput("Rename tab", target.title).then((nextTitle) => {
+          if (nextTitle && nextTitle.trim()) {
+            setTabs((prev) => prev.map((t) => (t.id === tabId ? { ...t, title: nextTitle.trim() } : t)));
+          }
+        });
         break;
       }
       case "duplicate":
@@ -1204,6 +1293,11 @@ function App() {
 
   const runMacro = (command: string) => {
     if (!activeTabId) return;
+    const target = tabs.find((t) => t.id === activeTabId);
+    if (!target || EXTERNAL_PROTOCOLS.includes(target.protocol)) {
+      window.alert("Open a terminal tab (SSH / Local / Bash ...) first. Macros cannot run in RDP/VNC/Browser/File tabs.");
+      return;
+    }
     invoke("write_terminal", { sessionId: activeTabId, data: command }).catch(() => {});
   };
 
@@ -1222,27 +1316,40 @@ function App() {
     if (!newMacroName.trim() || !newMacroCmd.trim()) return;
     setMacros((prev) => [
       ...prev,
-      { id: makeId(), name: newMacroName.trim(), command: newMacroCmd + "\r" },
+      { id: makeId(), name: newMacroName.trim(), command: newMacroCmd.replace(/\r?\n/g, "\r").replace(/\r*$/, "") + "\r" },
     ]);
     setNewMacroName("");
     setNewMacroCmd("");
   };
 
-  const toggleRecording = () => {
-    if (!isRecording) {
-      recordedBufferRef.current = "";
+  const toggleRecording = async () => {
+    if (!isRecordingRef.current) {
+      recorderRef.current.reset();
+      isRecordingRef.current = true;
       setIsRecording(true);
-    } else {
-      setIsRecording(false);
-      const cmd = recordedBufferRef.current;
-      recordedBufferRef.current = "";
-      if (cmd.trim()) {
-        const name = prompt("Name this recorded macro:", `Macro ${macros.length + 1}`);
-        if (name && name.trim()) {
-          setMacros((prev) => [...prev, { id: makeId(), name: name.trim(), command: cmd }]);
-        }
-      }
+      return;
     }
+    isRecordingRef.current = false;
+    setIsRecording(false);
+    const cmd = recorderRef.current.finish();
+    if (!cmd.trim()) {
+      window.alert("Nothing was recorded. Type commands inside a terminal while recording, then press Stop.");
+      return;
+    }
+    const name = await askInput("Save recorded macro as", `Macro ${macros.length + 1}`);
+    if (name && name.trim()) {
+      setMacros((prev) => [...prev, { id: makeId(), name: name.trim(), command: cmd }]);
+    }
+  };
+
+  const deleteMacro = (id: string) => {
+    if (!window.confirm("Delete this macro?")) return;
+    setMacros((prev) => prev.filter((m) => m.id !== id));
+  };
+
+  const renameMacro = async (id: string, current: string) => {
+    const name = await askInput("Rename macro", current);
+    if (name && name.trim()) setMacros((prev) => prev.map((m) => (m.id === id ? { ...m, name: name.trim() } : m)));
   };
 
   const toggleTheme = () => setTheme((prev) => (prev === "dark" ? "light" : "dark"));
@@ -1261,12 +1368,14 @@ function App() {
           label: "🔍 Find in terminal",
           action: () => {
             if (!activeTabId) return;
-            const q = prompt("Find in terminal:", lastSearch);
-            if (q && q.trim()) {
-              setLastSearch(q.trim());
-              const found = termActionsRef.current[activeTabId]?.findText(q.trim());
-              if (!found) alert(`"${q.trim()}" not found.`);
-            }
+            const tabId = activeTabId;
+            askInput("Find in terminal", lastSearch).then((q) => {
+              if (q && q.trim()) {
+                setLastSearch(q.trim());
+                const found = termActionsRef.current[tabId]?.findText(q.trim());
+                if (!found) alert(`"${q.trim()}" not found.`);
+              }
+            });
           },
         },
         { label: "📄 Duplicate current tab", action: () => { if (activeTabId) handleTabAction("duplicate", activeTabId); } },
@@ -1334,7 +1443,7 @@ function App() {
       items: [
         { label: "📘 Documentation", action: () => setActiveModal("docs") },
         { label: "🌐 Check for updates", action: () => checkForUpdates(true) },
-        { label: "📝 View NehraXterm log file", action: () => invoke<string>("get_log_path").then((p) => window.alert(`Log file: ${p}`)).catch((e) => window.alert(String(e))) },
+        { label: "📝 View NehraXterm log file", action: () => invoke<string>("get_log_path").then((p) => revealItemInDir(p).catch(() => window.alert(`Log file: ${p}`))).catch((e) => window.alert(String(e))) },
         { label: "🪄 Try NehraXterm Pro Customizer", action: () => setActiveModal("settings") },
         { label: "ℹ️ About NehraXterm", action: () => setActiveModal("help") },
       ],
@@ -1664,9 +1773,9 @@ function App() {
                   { icon: "⇄", name: "NehraSSHTunnel (port forwarding)", act: () => setActiveModal("tunneling") },
                   { icon: "🔑", name: "NehraKeyGen (SSH key generator)", act: () => setActiveModal("keygen") },
                   { icon: "🔌", name: "List open network ports", act: () => runMacro("netstat -an\r") },
-                  { icon: "⚡", name: "Wake On Lan", act: () => { const mac = window.prompt("Enter target MAC address:"); if (mac) invoke<string>("send_wake_on_lan", { mac }).then((msg) => window.alert(msg)).catch((e) => window.alert(String(e))); } },
+                  { icon: "⚡", name: "Wake On Lan", act: () => { askInput("Wake On LAN: target MAC address (AA:BB:CC:DD:EE:FF)").then((mac) => { if (mac) invoke<string>("send_wake_on_lan", { mac }).then((msg) => window.alert(msg)).catch((e) => window.alert(String(e))); }); } },
                   { icon: "📡", name: "Network scanner", act: () => runMacro("arp -a\r") },
-                  { icon: "📶", name: "Ports scanner", act: () => { const h = prompt("Host/IP to scan:", "127.0.0.1"); if (h) runMacro(`Test-NetConnection -ComputerName ${h} -Port 22\r`); } },
+                  { icon: "📶", name: "Ports scanner", act: () => { askInput("Host/IP to scan", "127.0.0.1").then((h) => { if (h && /^[A-Za-z0-9._:-]+$/.test(h.trim())) runMacro(`Test-NetConnection -ComputerName ${h.trim()} -Port 22\r`); else if (h) window.alert("Invalid host name."); }); } },
                   { icon: "🔍", name: "Network packets capture", act: () => runMacro("pktmon start --capture\r") },
                 ].map((t) => (
                   <button key={t.name} className="sidebar-item" onClick={t.act}>
@@ -1688,15 +1797,19 @@ function App() {
                   {isRecording ? "⏹ Stop Recording" : "🔴 Record New Macro"}
                 </button>
                 {macros.map((m) => (
-                  <button
-                    key={m.id}
-                    className="sidebar-item"
-                    title={m.command}
-                    onClick={() => runMacro(m.command)}
-                  >
-                    <span>▶</span>
-                    <span className="truncate">{m.name}</span>
-                  </button>
+                  <div key={m.id} style={{ display: "flex", alignItems: "center", gap: 2 }}>
+                    <button
+                      className="sidebar-item"
+                      style={{ flex: 1 }}
+                      title={m.command.replace(/\r/g, "\n")}
+                      onClick={() => runMacro(m.command)}
+                    >
+                      <span>▶</span>
+                      <span className="truncate">{m.name}</span>
+                    </button>
+                    <button className="btn-secondary" title="Rename macro" onClick={() => renameMacro(m.id, m.name)}>✎</button>
+                    <button className="btn-secondary" title="Delete macro" onClick={() => deleteMacro(m.id)}>🗑</button>
+                  </div>
                 ))}
                 <div className="macro-form">
                   <div className="sidebar-section-title">Add New Macro</div>
@@ -1746,9 +1859,9 @@ function App() {
                       <button
                         title="New Folder"
                         onClick={async () => {
-                          const name = prompt("New folder name:");
-                          if (!name) return;
-                          const fullPath = `${sftpPath.replace(/\/$/, "")}/${name}`;
+                          const name = await askInput("New folder name");
+                          if (!name || !name.trim() || /[\/\\]/.test(name)) return;
+                          const fullPath = `${sftpPath.replace(/\/$/, "")}/${name.trim()}`;
                           await invoke("sftp_mkdir", { sessionId: activeSshSession.id, fullPath }).catch((e) => alert(String(e)));
                           loadSftpFiles(activeSshSession, sftpPath);
                         }}
@@ -1913,7 +2026,8 @@ function App() {
                   fontSize={defaultFontSize}
                   termColorPreset={termColorPreset}
                   onRegisterActions={(id, actions) => { termActionsRef.current[id] = actions; }}
-                  onRecordKey={(data) => { if (isRecording) recordedBufferRef.current += data; }}
+                  onRecordKey={(data) => { if (isRecordingRef.current) recorderRef.current.feed(data); }}
+                  rightClickPaste={rightClickPaste}
                 />
               ) : (
                 <div key={tab.id} className="remote-placeholder" style={{ display: tab.id === activeTabId ? "flex" : "none" }}>
@@ -1926,9 +2040,38 @@ function App() {
         </main>
       </div>
 
+      {inputDialog && (
+        <div className="modal-backdrop" style={{ zIndex: 3000 }} onClick={(e) => e.stopPropagation()}>
+          <form
+            className="modal"
+            style={{ maxWidth: 420 }}
+            onSubmit={(e) => { e.preventDefault(); closeInputDialog(inputDialog.value); }}
+          >
+            <div className="modal-header">
+              <span>{inputDialog.title}</span>
+              <button type="button" className="tab-close" onClick={() => closeInputDialog(null)}>×</button>
+            </div>
+            <div className="modal-body">
+              <input
+                autoFocus
+                type="text"
+                style={{ width: "100%", padding: "6px 8px" }}
+                value={inputDialog.value}
+                onChange={(e) => setInputDialog((d) => (d ? { ...d, value: e.target.value } : d))}
+                onKeyDown={(e) => { if (e.key === "Escape") closeInputDialog(null); }}
+              />
+            </div>
+            <div className="modal-footer">
+              <button type="button" className="btn-secondary" onClick={() => closeInputDialog(null)}>Cancel</button>
+              <button type="submit" className="btn-primary">OK</button>
+            </div>
+          </form>
+        </div>
+      )}
+
       <footer className="app-footer">
         <div className="footer-left">
-          <span>© 2027 Nehra Classes®. All rights reserved.</span>
+          <span>© 2026 Nehra Classes®. All rights reserved.</span>
           {showMonitor && activeSshSession && (
             <div className="resource-strip">
               <span>CPU: <strong>{resStats?.cpu || "—"}</strong></span>
@@ -2002,6 +2145,13 @@ function App() {
                             if (typeof selected === "string") setKeyFileName(selected);
                           }}>Choose private key…</button>
                           <span className="hint">{keyFileName ? keyFileName.split(/[\\/]/).pop() : "No key selected"}</span>
+                          <input
+                            type="password"
+                            placeholder="Key passphrase (leave empty if none)"
+                            value={password}
+                            onChange={(e) => setPassword(e.target.value)}
+                            onKeyDown={(e) => { if (e.key === "Enter") handleStartSession(); }}
+                          />
                         </div>
                       )}
                     </div>
@@ -2025,6 +2175,7 @@ function App() {
               <button className="tab-close" onClick={() => setActiveModal(null)}>×</button>
             </div>
             <div className="modal-body">
+              <p className="hint" style={{ marginBottom: 8 }}>⚠ Preview: these switches only change the UI state. Real server services are not started yet.</p>
               <div className="servers-modal-grid">
                 <div className="servers-list">
                   {services.map((srv, idx) => (
@@ -2059,6 +2210,7 @@ function App() {
               <button className="tab-close" onClick={() => setActiveModal(null)}>×</button>
             </div>
             <div className="modal-body">
+              <p className="hint" style={{ marginBottom: 8 }}>⚠ Preview: tunnels are saved in the list but real port forwarding is not active yet.</p>
               <div className="apt-table-wrap">
                 <table className="apt-table">
                   <thead>
@@ -2101,12 +2253,12 @@ function App() {
               <div style={{ display: "flex", gap: 6 }}>
                 <button
                   className="btn-primary"
-                  onClick={() => {
-                    const name = prompt("Tunnel name:", `Tunnel ${tunnels.length + 1}`);
+                  onClick={async () => {
+                    const name = await askInput("Tunnel name", `Tunnel ${tunnels.length + 1}`);
                     if (!name) return;
-                    const localPort = prompt("Local forward port:", "8080") || "8080";
-                    const dest = prompt("Destination (host:port):", "127.0.0.1:80") || "127.0.0.1:80";
-                    const sshServer = prompt("SSH server:", activeSshSession?.host || "user@host") || "user@host";
+                    const localPort = (await askInput("Local forward port", "8080")) || "8080";
+                    const dest = (await askInput("Destination (host:port)", "127.0.0.1:80")) || "127.0.0.1:80";
+                    const sshServer = (await askInput("SSH server", activeSshSession?.host || "user@host")) || "user@host";
                     setTunnels((p) => [...p, { id: makeId(), name, type: "Local (-L)", running: false, localPort, dest, sshServer }]);
                   }}
                 >
@@ -2136,6 +2288,7 @@ function App() {
                 onChange={(e) => setPkgFilter(e.target.value)}
                 style={{ width: "100%", marginBottom: 8, padding: "6px 8px" }}
               />
+              <p className="hint" style={{ marginBottom: 8 }}>⚠ Preview: install/uninstall only toggles the list. No package is installed on any system yet.</p>
               <div className="apt-table-wrap">
                 <table className="apt-table">
                   <thead>
@@ -2638,11 +2791,11 @@ function App() {
                 </div>
                 <div>
                   <h2 className="about-title"><span className="brand-nehra">Nehra</span><span className="brand-xterm">Xterm</span></h2>
-                  <p className="hint">Personal Edition v0.4.0 — Built with Tauri + Rust + xterm.js</p>
+                  <p className="hint">Personal Edition v{appVersion || "—"} — Built with Tauri + Rust + xterm.js</p>
                 </div>
               </div>
               <p className="hint" style={{ marginTop: 10 }}>
-                © 2027 Nehra Classes®. Developed by <strong>Vikas Nehra</strong>.
+                © 2026 Nehra Classes®. Developed by <strong>Vikas Nehra</strong>.
               </p>
               <div className="about-links-row" style={{ marginTop: 12 }}>
                 <a href="https://nehraclasses.in" target="_blank" rel="noreferrer">🖥️ Homepage</a>

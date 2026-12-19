@@ -1,6 +1,6 @@
 # NehraXterm
 
-**Release: v0.4.0 (2027)**
+**Release: v0.4.1 (2026)**
 
 A fast, cross-platform, MobaXterm-inspired multi-protocol terminal emulator built with **Tauri**, **Rust**, **React**, and **xterm.js**.
 
@@ -15,6 +15,10 @@ Created by **Nehra Classes** (Vikas Nehra) — [nehraclasses.in](https://nehracl
 - **Tab Management & Context Menu:** Right-click any tab to rename, set color, duplicate, pin/unpin, close tabs, save/print output, or zoom font size.
 - **Customizable UI:** Dark/Light mode, live terminal font family & color presets (`Nehra Dark`, `Matrix Green`, `Dracula`, `Ubuntu Dark`, `Classic Light`), and a 7-tab Configuration modal (`General`, `Terminal`, `X11`, `SSH`, `Display`, `Toolbar`, `Misc`).
 - **Productivity Extras:** Left-click drag auto-copy, right-click paste, `Ctrl + Scroll` font zoom, MultiExec broadcast, Macros, and split view.
+
+## Release notes (v0.4.1)
+
+See `RELEASE_NOTES_v0.4.1.md` for the full list (macro recording fix, host-key verification, dialog plugin, SFTP/monitor fixes).
 
 ## Release notes (v0.4.0)
 
@@ -40,7 +44,7 @@ npm run tauri dev
 
 ## Security and validation notes
 
-- SSH host-key verification against a trusted `known_hosts` store is not yet implemented in this release. Do not use this build for connections where server identity verification is a requirement until that control is added.
+- SSH host keys use trust-on-first-use (stored in the app data `known_hosts`); an interactive fingerprint confirmation prompt is not implemented yet.
 - Installer signing requires the maintainer's platform-specific signing certificates and secrets; unsigned local builds are not equivalent to signed production installers.
 - Protocols that launch system tools (for example RDP, VNC, Telnet, Mosh, Serial, and AWS CLI) still require those tools to be installed on the host operating system.
 - The source archive was updated, but a complete native Rust/Tauri build and installer test must be run on supported Windows, macOS, and Linux hosts before publishing.
