@@ -4,9 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to build and publish (e.g. v0.4.0)"
+        description: "Release tag to build and publish (e.g. v0.4.1)"
         required: true
-        default: "v0.4.0"
+        default: "v0.4.1"
   push:
     tags:
       - "v*"
@@ -118,3 +118,63 @@ jobs:
               gh release upload "$TAG" "SHA256SUMS-${{ matrix.os_key }}.txt" --clobber
             )
           fi
+
+  publish-downloads-json:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Generate website/downloads.json
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          VER="${TAG#v}"
+          BASE="https://github.com/${{ github.repository }}/releases/download/$TAG"
+          mkdir -p dl website
+          gh release download "$TAG" --dir dl \
+            --pattern '*-setup.exe' --pattern '*.msi' --pattern '*.deb' \
+            --pattern '*.rpm' --pattern '*.dmg' --pattern '*-macos.app.zip'
+
+          entry() {  # platform type label note glob
+            f=$(ls dl/$5 2>/dev/null | head -n1)
+            [ -z "$f" ] && return 0
+            size=$(awk -v b="$(stat -c%s "$f")" 'BEGIN{printf "%.1f MB", b/1048576}')
+            sha=$(sha256sum "$f" | cut -d' ' -f1)
+            jq -n --arg p "$1" --arg t "$2" --arg l "$3" --arg n "$4" \
+              --arg u "$BASE/$(basename "$f")" --arg s "$size" --arg h "$sha" \
+              '{platform:$p,type:$t,label:$l,note:$n,url:$u,size:$s,sha256:$h}'
+          }
+          {
+            entry windows exe "Windows Setup (.exe)" "Recommended for most users (Auto-updater enabled)" '*-setup.exe'
+            entry windows msi "Windows Installer (.msi)" "For IT admins and managed deployment" '*.msi'
+            entry linux deb "Linux Debian / Ubuntu (.deb)" "For Debian, Ubuntu and other DEB-based distributions" '*.deb'
+            entry linux rpm "Linux Fedora / RHEL (.rpm)" "For Fedora, RHEL and other RPM-based distributions" '*.rpm'
+            entry macos dmg "macOS Disk Image (.dmg)" "macOS installer (Apple Silicon)" '*.dmg'
+            entry macos zip "macOS Application (.app.zip)" "Compressed macOS app bundle" '*-macos.app.zip'
+          } | jq -s '.' > files.json
+
+          jq -n --arg v "$VER" --arg d "$(date -u +%F)" \
+            --arg c "https://github.com/${{ github.repository }}/releases/tag/$TAG" \
+            --slurpfile files files.json \
+            '{tool:{name:"Nehra Xterm",version:$v,description:"Nehra Xterm - SSH and server-management tool by Nehra Classes.",released:$d,changelog_url:$c},files:$files[0]}' \
+            > website/downloads.json
+          cat website/downloads.json
+
+      - name: Commit and publish
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${{ github.event.inputs.tag || github.ref_name }}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add website/downloads.json
+          git diff --cached --quiet || git commit -m "Update website downloads.json for $TAG"
+          git push origin HEAD:main
+          gh release upload "$TAG" website/downloads.json --clobber
